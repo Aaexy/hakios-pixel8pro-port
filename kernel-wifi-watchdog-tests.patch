@@ -1,0 +1,81 @@
+diff --git a/userland/build.sh b/userland/build.sh
+index 3f7df3b..43bf604 100755
+--- a/userland/build.sh
++++ b/userland/build.sh
+@@ -656,6 +656,19 @@ if [ -f ../fw-wifi/fw_bcmdhd.bin_4383_a3 ]; then
+ 		[ -f ../fw-wifi/$f ] && install -m 0644 ../fw-wifi/$f root/fw/
+ 	done
+ fi
++# ... or the Pixel 8 / 8 Pro's Broadcom BCM4398 (rev d0), from /vendor/firmware of its Android into ../fw-wifi: the same
++# four pieces under the names the driver reads (devices/husky/drivers/wifi, FW_NAME_4398 and NVRAM_NAME_4398), the
++# calibration THIS phone's module took under Android (WIFI_CAL=, default bcmdhd.cal_USI_G5SN_9957_V17) as bcmdhd.cal_4398;
++# and ../fw-wifi/network if the tester wrote one (a name and a passphrase: never in git). fw_bcmdhd.map_4398_d0 stays out.
++if [ -f ../fw-wifi/fw_bcmdhd.bin_4398_d0 ]; then
++	mkdir -p root/fw
++	for f in fw_bcmdhd.bin_4398_d0 bcmdhd_clm.blob_4398_d0 bcmdhd_txcap.blob_4398_d0; do
++		[ -f ../fw-wifi/$f ] && install -m 0644 ../fw-wifi/$f root/fw/
++	done
++	CAL=../fw-wifi/${WIFI_CAL:-bcmdhd.cal_USI_G5SN_9957_V17}
++	[ -f $CAL ] && install -m 0644 $CAL root/fw/bcmdhd.cal_4398 || echo "build.sh: no $CAL: the 4398 has no calibration" >&2
++	[ -f ../fw-wifi/network ] && [ -z "$SHARE" ] && install -m 0600 ../fw-wifi/network root/fw/network
++fi
+ # ... and what the Pixel 8a's modem is sent besides its firmware (which the kernel reads from the phone's own modem_a
+ # partition): THIS phone's calibration and identity -- nv_normal.bin, nv_protected.bin (/mnt/vendor/efs of its Android),
+ # replay_region.bin (/mnt/vendor/modem_userdata) and handover.bin (161 bytes of the modem's shared memory at 0x82c, read
+diff --git a/xnu/files/osfmk/arm64/loader_return.c b/xnu/files/osfmk/arm64/loader_return.c
+index b9a17a5..05f966e 100644
+--- a/xnu/files/osfmk/arm64/loader_return.c
++++ b/xnu/files/osfmk/arm64/loader_return.c
+@@ -557,7 +557,7 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, loader_stop_poll_init);
+  * it from a timer so that a healthy kernel can run for as long as it likes.
+  */
+ #define VIRT_WDT_PET            0x86000007u
+-#define HV_WDT_PET_SECONDS      10
++#define HV_WDT_PET_SECONDS      2
+ 
+ static thread_call_t hv_wdt_call;
+ static uint32_t hv_wdt_enabled;
+@@ -573,7 +573,7 @@ static vm_offset_t samsung_wdt;
+  */
+ static uint32_t wdt_starve_s;
+ 
+-#define MEMORY_REPORT_BEATS     6               /* a line about memory every so many heartbeats */
++#define MEMORY_REPORT_BEATS     30              /* a line about memory every so many heartbeats (a minute) */
+ 
+ extern unsigned int memorystatus_available_pages, memorystatus_available_pages_critical,
+     memorystatus_available_pages_critical_base;
+@@ -635,7 +635,33 @@ hv_wdt_pet(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
+ 
+ 		absolutetime_to_nanoseconds(mach_absolute_time(), &up_ns);
+ 		if (wdt_starve_s == 0 || up_ns < (uint64_t)wdt_starve_s * NSEC_PER_SEC) {
+-			*(volatile uint32_t *)(samsung_wdt + 8) = *(volatile uint32_t *)(samsung_wdt + 4);
++			/*
++			 * (12-12, the Pixel 8 Pro: resets with "APC Watchdog Early" a few seconds after a feed, under load.) How fast
++			 * the watchdog counts, measured between two feeds (WTDAT - WTCNT counts in the time between), said for the
++			 * first three after a minute of uptime, with the time to a reset that gives; and any feed that comes late.
++			 */
++			static uint64_t last_ns;
++			static uint32_t measured;
++			uint32_t dat = *(volatile uint32_t *)(samsung_wdt + 4);
++			uint32_t cnt = *(volatile uint32_t *)(samsung_wdt + 8);
++
++			*(volatile uint32_t *)(samsung_wdt + 8) = dat;
++			if (last_ns != 0) {
++				uint64_t gap_ms = (up_ns - last_ns) / NSEC_PER_MSEC;
++
++				if (measured < 3 && up_ns > 60 * NSEC_PER_SEC && gap_ms > 0 && dat > cnt) {
++					uint64_t per_s = (uint64_t)(dat - cnt) * 1000 / gap_ms;
++
++					measured++;
++					printf("watchdog: %u counts in %llu ms (%llu a second): WTCON 0x%x, a reset %llu ms after a feed\n",
++					    dat - cnt, gap_ms, per_s, *(volatile uint32_t *)samsung_wdt,
++					    per_s ? (uint64_t)dat * 1000 / per_s : 0);
++				}
++				if (gap_ms > 2 * HV_WDT_PET_SECONDS * 1000 + 500) {
++					printf("watchdog: fed %llu ms after the last feed (late; %u counts were left)\n", gap_ms, cnt);
++				}
++			}
++			last_ns = up_ns;
+ 		} else {
+ 			static bool said;
+ 			if (!said) {

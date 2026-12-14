@@ -1,0 +1,401 @@
+From f26e876393be15d638d25ddd6b87cc38cb5a8353 Mon Sep 17 00:00:00 2001
+From: husky-port <husky-port@localhost>
+Date: Fri, 11 Dec 2026 19:50:50 -0500
+Subject: [PATCH] touch: the Pixel 8 Pro's STMicroelectronics FTM5
+ (touch_chip=fts)
+
+Untested on a phone; checked only for syntax. The same SPI controller, pins and
+supplies as the Goodix; the FTM5's protocol beside it: registers read with FB
+(a dummy byte back) and written with FA, the chip id at 0x20000000, a reset by
+the pin and its controller-ready event, scanning on (A0 00 FF), the 8-byte
+event FIFO (87) polled: enter, motion and leave handed on as the Goodix's
+fingers are. The Goodix stays the default; husky's configuration turns the
+touch screen on with touch_chip=fts.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ configs/husky.config               |   4 +-
+ device.conf                        |   2 +-
+ drivers/input/conf                 |   2 +-
+ drivers/input/hakios.akita_touch.c | 278 ++++++++++++++++++++++++++++-
+ 4 files changed, 277 insertions(+), 9 deletions(-)
+
+diff --git a/configs/husky.config b/configs/husky.config
+index 6c2a50b..b0ce380 100755
+--- a/configs/husky.config
++++ b/configs/husky.config
+@@ -40,7 +40,7 @@ CONFIG_CPUS=9
+ # The keys: three pins of zuma's always-on pin controller, read only (devices/shiba/drivers/input; buttons=1 turns it on)
+ CONFIG_HAKIOS_AKITA_KEYS=y
+ # The touch screen: a Goodix Berlin-D (goodix,brl-d) on HSI0's USI2 SPI (devices/shiba/drivers/input; turns it on, U-Boot powers it)
+-# CONFIG_HAKIOS_AKITA_TOUCH is not set (husky: ST FTM5, not Goodix -- a new driver is needed)
++CONFIG_HAKIOS_AKITA_TOUCH=y
+ # The battery and charger state: the MAX77759 over zuma's hsi2c@10cb0000, read only (devices/shiba/drivers/power; fuelgauge=1)
+ CONFIG_HAKIOS_AKITA_BATTERY=y
+ # The USB port as an iPhone's (step 1: enumeration and the mux interface's bulk endpoints; devices/shiba/drivers/usb; usbmux=1)
+@@ -102,4 +102,4 @@ CONFIG_HAKIOS_AKITA_AMP=y
+ # fb_beat=0 (11-15): the framebuffer hands a frame to the display driver when the GPU is done with it, not on a beat of
+ # its own -- the display driver flips at the panel's real read end, so the beat only added up to a refresh on top: the
+ # same swipes showed a fifth more frames without it, an application's own Metal layer 100 frames a second for 87.
+-CONFIG_DEFAULTS="display_slots_at=0xeb000000 buttons=1 fuelgauge=1 usbmux=1 thermal=1 dvfs=1 mali_keep=1 metal=1 metal_plugin=../../../redwood/lib/HakiosMetal display_flip=1 metal_all=1 root_apfs=ufs_darwin var_hfs=ufs_darwin_data pcie=5 pcie_delay=10 aoc=3 amp=2 speaker=1 amp_gain=17 aocrec=1 fb_beat=0 cpuidle=1"
++CONFIG_DEFAULTS="display_slots_at=0xeb000000 touchscreen=1 touch_chip=fts buttons=1 fuelgauge=1 usbmux=1 thermal=1 dvfs=1 mali_keep=1 metal=1 metal_plugin=../../../redwood/lib/HakiosMetal display_flip=1 metal_all=1 root_apfs=ufs_darwin var_hfs=ufs_darwin_data pcie=5 pcie_delay=10 aoc=3 amp=2 speaker=1 amp_gain=17 aocrec=1 fb_beat=0 cpuidle=1"
+diff --git a/device.conf b/device.conf
+index d986673..62deca8 100755
+--- a/device.conf
++++ b/device.conf
+@@ -9,7 +9,7 @@ device husky
+ 	defconfig   husky_defconfig
+ 	maintainer  ?
+ 	status      display     missing   google-hk3 (Samsung), 1344 x 2992, not shiba's bigsurf/shoreline (1080 x 2400): the driver's size, its 3 buffers (they no longer fit below dss_log_reserved at 0xfd3f0000) and hk3's rate/brightness commands (panel-google-hk3.c) to do; the bootloader's splash at 0xfac00000 to be confirmed
+-	status      touch       missing   STMicro FTM5 ("st,fts", ftm5_fw.ftb), not Goodix: a new driver; the same bus (spi_20), pins (IRQ gpn0-0, reset gpp21-2) and supplies (LDO4M 3.3 V, LDO25M), so U-Boot's `zuma touch` power-up should carry over; axes inverted (st,sensor_inverted_x/y), 1344 x 2992
++	status      touch       partial   STMicro FTM5 ("st,fts"): a driver written (hakios.akita_touch.c, touch_chip=fts: reset, chip id 36 40, scanning on, the event FIFO polled), not yet run; the same bus (spi_20), pins (IRQ gpn0-0, reset gpp21-2) and supplies (LDO4M 3.3 V, LDO25M) as shiba, so U-Boot's `zuma touch` should carry over; 1344 x 2992; mirrored axes possible (touch_flip=3)
+ 	status      buttons     partial   the same gpio keys as shiba (expected)
+ 	status      cpu         partial   the same 9 cores
+ 	status      usb         partial   the same DWC3/eUSB2 as shiba
+diff --git a/drivers/input/conf b/drivers/input/conf
+index e7b6c8a..663eac4 100644
+--- a/drivers/input/conf
++++ b/drivers/input/conf
+@@ -6,4 +6,4 @@ driver AKITA_KEYS
+ 
+ driver AKITA_TOUCH
+ 	file    bsd/dev/hakios.akita_touch.c
+-	help    the Pixel 8's touch screen: a Goodix Berlin-D (goodix,brl-d; the 8a's GT9895 is the same family) on the SPI controller of zuma's HSI0 USI2, polled (touchscreen=1; U-Boot powers it)
++	help    the touch screen: on the Pixel 8 a Goodix Berlin-D (goodix,brl-d; the 8a's GT9895 is the same family) on the SPI controller of zuma's HSI0 USI2, polled (touchscreen=1; U-Boot powers it); on the Pixel 8 Pro an ST FTM5 on the same bus (touch_chip=fts)
+diff --git a/drivers/input/hakios.akita_touch.c b/drivers/input/hakios.akita_touch.c
+index 12d8f71..bafc611 100644
+--- a/drivers/input/hakios.akita_touch.c
++++ b/drivers/input/hakios.akita_touch.c
+@@ -22,6 +22,10 @@
+  * "BERLIN", "9895", vid 1f 01 00 11, checksum good, once the USI2 clock was forced on: the bootloader leaves its gates
+  * to the hardware and its mux on a parent that is not running.
+  *
++ * THE PIXEL 8 PRO (husky port, boot-arg touch_chip=fts): an STMicroelectronics FTM5 ("st,fts", firmware ftm5_fw.ftb in
++ * Android) instead of the Goodix, on the same bus, pins and supplies (zuma-fts-touch.dtsi, zuma-common-touch.dtsi), so
++ * everything up to spi_transfer() is shared; only the protocol differs (fts_* below). NOT YET RUN ON A PIXEL 8 PRO.
++ *
+  * Register layouts: Linux drivers/spi/spi-s3c64xx.c (Google's, soc/gs), drivers/soc/google/cal-if/zuma/cmucal-sfr.c
+  * (the clocks), Google's goodix_brl_spi.c and goodix_brl_hw.c (the protocol), the phone's device tree.
+  */
+@@ -560,6 +564,252 @@ goodix_poll(void)
+ 	goodix_report(report + GOODIX_HEADER, count);
+ }
+ 
++/* ---- the STMicroelectronics FTM5 protocol (the Pixel 8 Pro, touch_chip=fts) ------------------------------------- */
++/*
++ * What this rests on (Google's fts_touch/ftm5 driver for the Pixel 8 Pro, read for the protocol, and its device tree):
++ *   - over SPI (mode 0, up to 10 MHz) a hardware register is read with FB and its 32-bit address, big-endian, the first
++ *     byte that comes back after them a dummy; written with FA, the address and the data;
++ *   - the chip's identity is at 0x20000000 (two bytes, 36 40 on the Pixel 8 Pro's: st,dchip_id), its firmware's version
++ *     at 0x20000004; a reset is 0x81 written at 0x20000024, or the reset pin low for 10 ms -- the chip then queues a
++ *     "controller ready" event (03);
++ *   - events are 8 bytes, read from a FIFO with 87 (one dummy byte back first); the first event's last byte says how
++ *     many more wait (bits 4:0), read with the same command;
++ *   - touching: 13 a finger down, 23 it moved, 33 it lifted; the finger's number in the high half of byte 1, its kind
++ *     (1 finger, 2 glove, 3 stylus, 4 palm, 7 grip) in the low half; x is 12 bits from byte 2 and the low half of byte
++ *     3, y 12 bits from byte 4 and the high half of byte 3, the pressure in byte 5; 43 a status, F3 an error;
++ *   - scanning is turned on with FA 20 00 00 00 00 00 then A0 00 FF (the active scan, every kind of scan in it);
++ *   - its coordinates run to 1343 x 2991 (st,max-coords). The tree also says st,sensor_inverted_x/y: whether that
++ *     concerns the coordinates or only the raw frames is not known yet -- touch_flip=3 if a touch lands mirrored.
++ * The chip keeps its firmware in its own flash (Android loads ftm5_fw.ftb only when it is newer): nothing is loaded here.
++ */
++enum { CHIP_GOODIX, CHIP_FTS };
++static int touch_chip = CHIP_GOODIX;
++
++#define FTS_ADDR_CHIP_ID        0x20000000u
++#define FTS_ADDR_FW_VERSION     0x20000004u
++#define FTS_ADDR_SYSTEM_RESET   0x20000024u
++#define FTS_RESET_VALUE         0x81
++#define FTS_FIFO_READ           0x87
++#define FTS_EVENT_SIZE          8
++#define FTS_FIFO_DEPTH          32
++#define FTS_EVT_READY           0x03
++#define FTS_EVT_ENTER           0x13
++#define FTS_EVT_MOTION          0x23
++#define FTS_EVT_LEAVE           0x33
++#define FTS_EVT_STATUS          0x43
++#define FTS_EVT_ERROR           0xf3
++#define FTS_TYPE_PALM           0x04
++#define FTS_TYPE_GRIP           0x07
++
++static bool
++fts_reg_read(uint32_t address, uint8_t *data, uint32_t length)
++{
++	if (length > GOODIX_MAX_READ) {
++		return false;
++	}
++	spi_tx[0] = 0xfb;
++	spi_tx[1] = (uint8_t)(address >> 24);
++	spi_tx[2] = (uint8_t)(address >> 16);
++	spi_tx[3] = (uint8_t)(address >> 8);
++	spi_tx[4] = (uint8_t)address;
++	memset(spi_tx + 5, 0, 1 + length);
++	if (!spi_transfer(spi_tx, spi_rx, 5 + 1 + length)) {
++		return false;
++	}
++	memcpy(data, spi_rx + 6, length);               /* (after the command, the address and the dummy byte) */
++	return true;
++}
++
++static bool
++fts_write(const uint8_t *bytes, uint32_t length)
++{
++	if (length > sizeof(spi_tx)) {
++		return false;
++	}
++	memcpy(spi_tx, bytes, length);
++	return spi_transfer(spi_tx, NULL, length);
++}
++
++/* the FIFO's events into EVENTS (FTS_EVENT_SIZE each, at most FTS_FIFO_DEPTH); how many, 0 when none waits */
++static uint32_t
++fts_read_events(uint8_t *events)
++{
++	uint32_t more;
++
++	memset(spi_tx, 0, 2 + FTS_EVENT_SIZE);
++	spi_tx[0] = FTS_FIFO_READ;
++	if (!spi_transfer(spi_tx, spi_rx, 2 + FTS_EVENT_SIZE)) {
++		return 0;
++	}
++	memcpy(events, spi_rx + 2, FTS_EVENT_SIZE);
++	if (events[0] == 0x00 || events[0] == 0xff) {
++		return 0;                               /* (no event; all ones: nobody answering) */
++	}
++	more = events[7] & 0x1f;
++	if (more > FTS_FIFO_DEPTH - 1) {
++		more = FTS_FIFO_DEPTH - 1;
++	}
++	if (more != 0) {
++		memset(spi_tx, 0, 2 + FTS_EVENT_SIZE * more);
++		spi_tx[0] = FTS_FIFO_READ;
++		if (!spi_transfer(spi_tx, spi_rx, 2 + FTS_EVENT_SIZE * more)) {
++			return 1;
++		}
++		memcpy(events + FTS_EVENT_SIZE, spi_rx + 2, FTS_EVENT_SIZE * more);
++	}
++	return 1 + more;
++}
++
++/* the reset pin low 10 ms, then up to a second for the chip's "controller ready" */
++static bool
++fts_reset(void)
++{
++	static uint8_t events[FTS_EVENT_SIZE * FTS_FIFO_DEPTH];
++
++	wr(pin_reset + 0x44, rd(pin_reset + 0x44) & ~(1u << 2));
++	sleep_ms(10);
++	wr(pin_reset + 0x44, rd(pin_reset + 0x44) | (1u << 2));
++	for (int waited = 0; waited < 100; waited++) {
++		sleep_ms(10);
++		uint32_t n = fts_read_events(events);
++		for (uint32_t i = 0; i < n; i++) {
++			if (events[i * FTS_EVENT_SIZE] == FTS_EVT_READY) {
++				printf("akita touch: fts: controller ready after %d ms\n", 10 * (waited + 1));
++				return true;
++			}
++		}
++	}
++	printf("akita touch: fts: no \"controller ready\" within a second of the reset\n");
++	return false;
++}
++
++static bool
++fts_sense_on(void)
++{
++	static const uint8_t wake[] = { 0xfa, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00 };
++	static const uint8_t sense_on[] = { 0xa0, 0x00, 0xff };
++
++	return fts_write(wake, sizeof(wake)) && fts_write(sense_on, sizeof(sense_on));
++}
++
++static bool
++fts_probe(void)
++{
++	uint8_t id[2] = { 0, 0 }, version[2] = { 0, 0 };
++	bool ready = fts_reset();
++
++	if (!fts_reg_read(FTS_ADDR_CHIP_ID, id, 2) || !fts_reg_read(FTS_ADDR_FW_VERSION, version, 2)) {
++		printf("akita touch: fts: the SPI transfer did not complete\n");
++		return false;
++	}
++	if (id[0] != 0x36) {
++		printf("akita touch: fts: chip id %02x %02x, not an FTM5's (36 xx): is the chip powered (U-Boot's zuma touch)?\n",
++		    id[0], id[1]);
++		return false;
++	}
++	printf("akita touch: fts: chip %02x %02x (the Pixel 8 Pro's: 36 40), firmware %02x%02x%s\n", id[0], id[1], version[1],
++	    version[0], ready ? "" : "; went on without the ready event");
++	max_x = 1344;
++	max_y = 2992;
++	if (!fts_sense_on()) {
++		printf("akita touch: fts: scanning NOT turned on\n");
++		return false;
++	}
++	printf("akita touch: fts: scanning on (A0 00 FF), coordinates up to %u x %u\n", max_x, max_y);
++	return true;
++}
++
++/* one finger's event handed on as the Goodix reports are: down, moved, up; the same bookkeeping */
++static void
++fts_contact(uint32_t id, bool lifted, uint32_t x, uint32_t y)
++{
++	static unsigned shown;
++
++	if (id >= GOODIX_MAX_TOUCHES) {
++		return;
++	}
++	if (lifted) {
++		if (contact[id].down) {
++			contact[id].down = false;
++			hakios_touch_post(HAKIOS_TOUCH_UP, id, contact[id].x, contact[id].y);
++		}
++	} else {
++		if (shown < 40) {
++			shown++;
++			printf("akita touch: fts: finger %u at %u, %u (of %u x %u)\n", id, x, y, max_x, max_y);
++		}
++		seen.touches++;
++		seen.last_x = x;
++		seen.last_y = y;
++		x = x >= max_x ? 65535 : x * 65535 / max_x;
++		y = y >= max_y ? 65535 : y * 65535 / max_y;
++		if (flip & 1) {
++			x = 65535 - x;
++		}
++		if (flip & 2) {
++			y = 65535 - y;
++		}
++		hakios_touch_post(contact[id].down ? HAKIOS_TOUCH_MOVE : HAKIOS_TOUCH_DOWN, id, x, y);
++		contact[id].posted = mach_absolute_time();
++		contact[id].down = true;
++		contact[id].x = x;
++		contact[id].y = y;
++	}
++	any_down = fingers_down() != 0;
++	if (any_down) {
++		report_gap_count();
++	} else {
++		report_last = 0;
++	}
++}
++
++static void
++fts_poll(void)
++{
++	static uint8_t events[FTS_EVENT_SIZE * FTS_FIFO_DEPTH];
++	static unsigned said;
++	uint32_t n;
++
++	seen.polls++;
++	n = fts_read_events(events);
++	if (n == 0) {
++		return;
++	}
++	seen.reports++;
++	for (uint32_t i = 0; i < n; i++) {
++		const uint8_t *e = events + i * FTS_EVENT_SIZE;
++		uint32_t id = e[1] >> 4, kind = e[1] & 0x0f;
++		uint32_t x = (uint32_t)(e[3] & 0x0f) << 8 | e[2], y = (uint32_t)e[4] << 4 | (e[3] & 0xf0) >> 4;
++
++		switch (e[0]) {
++		case FTS_EVT_ENTER:
++		case FTS_EVT_MOTION:
++			/* (a palm or a grip is not a finger: lifted, as Android's driver drops them) */
++			fts_contact(id, kind == FTS_TYPE_PALM || kind == FTS_TYPE_GRIP, x, y);
++			break;
++		case FTS_EVT_LEAVE:
++			fts_contact(id, true, x, y);
++			break;
++		case FTS_EVT_READY:
++			/* (a reset the chip did by itself: its scanning has to be turned on again; no reset of ours) */
++			printf("akita touch: fts: the chip restarted; scanning on again (%s)\n", fts_sense_on() ? "sent" : "NOT sent");
++			return;
++		case FTS_EVT_STATUS:
++		case FTS_EVT_ERROR:
++			if (said++ < 20) {
++				printf("akita touch: fts: %s event %02x %02x %02x %02x %02x %02x %02x %02x\n",
++				    e[0] == FTS_EVT_ERROR ? "error" : "status", e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7]);
++			}
++			if (e[0] == FTS_EVT_ERROR) {
++				seen.bad++;
++			}
++			break;
++		default:
++			break;
++		}
++	}
++}
++
+ /* ---- the thread -------------------------------------------------------------------------------------------------- */
+ 
+ static bool
+@@ -653,11 +903,11 @@ akita_touch_thread(__unused void *parameter, __unused wait_result_t result)
+ 		return;
+ 	}
+ 	for (int attempt = 0; attempt < 3 && !found; attempt++) {
+-		if (attempt == 2) {
++		if (attempt == 2 && touch_chip == CHIP_GOODIX) {
+ 			printf("akita touch: resetting the chip\n");
+ 			touch_reset();
+ 		}
+-		found = goodix_probe();
++		found = touch_chip == CHIP_FTS ? fts_probe() : goodix_probe();
+ 		if (!found) {
+ 			sleep_ms(200);
+ 		}
+@@ -667,7 +917,9 @@ akita_touch_thread(__unused void *parameter, __unused wait_result_t result)
+ 		thread_terminate(current_thread());
+ 		return;
+ 	}
+-	goodix_set_as_android();
++	if (touch_chip == CHIP_GOODIX) {
++		goodix_set_as_android();
++	}
+ 	PE_parse_boot_argn("touch_dark_us", &dark_us, sizeof(dark_us));
+ 	printf("akita touch: ready; the interrupt line is looked at every %u us\n", poll_us);
+ 	uint64_t next_say = 0, minute;
+@@ -711,7 +963,11 @@ akita_touch_thread(__unused void *parameter, __unused wait_result_t result)
+ 			unsigned reports_before = seen.reports;
+ 
+ 			idle = 0;
+-			goodix_poll();
++			if (touch_chip == CHIP_FTS) {
++				fts_poll();
++			} else {
++				goodix_poll();
++			}
+ 			absolutetime_to_nanoseconds(mach_absolute_time() - t0, &took);
+ 			read_us_sum += (uint32_t)(took / 1000);
+ 			read_us_max = (uint32_t)(took / 1000) > read_us_max ? (uint32_t)(took / 1000) : read_us_max;
+@@ -723,7 +979,11 @@ akita_touch_thread(__unused void *parameter, __unused wait_result_t result)
+ 			}
+ 		} else if (++idle >= (fast ? idle_looks * (poll_us / fast_us) : idle_looks)) {
+ 			idle = 0;
+-			goodix_poll();
++			if (touch_chip == CHIP_FTS) {
++				fts_poll();
++			} else {
++				goodix_poll();
++			}
+ 		}
+ 		if (any_down) {
+ 			/*
+@@ -791,6 +1051,14 @@ akita_touch_init(void)
+ 		return;
+ 	}
+ 	PE_parse_boot_argn("touch_flip", &flip, sizeof(flip));
++	{
++		char chip[8] = "";
++
++		/* touch_chip=fts: the Pixel 8 Pro's STMicroelectronics FTM5; else the Goodix of the Pixel 8 and 8a */
++		if (PE_parse_boot_argn("touch_chip", chip, sizeof(chip)) && strncmp(chip, "fts", 3) == 0) {
++			touch_chip = CHIP_FTS;
++		}
++	}
+ 	PE_parse_boot_argn("touch_jumps", &jumps_on, sizeof(jumps_on));
+ 	spi = ml_io_map(SPI_PHYS, 0x1000);
+ 	cmu = ml_io_map(CMU_PHYS, 0x2000);
+-- 
+2.45.1.windows.1
+

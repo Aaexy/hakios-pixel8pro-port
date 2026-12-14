@@ -1,0 +1,47 @@
+From 1eec3029aad711bb42513e38388ad1a6e3da7f78 Mon Sep 17 00:00:00 2001
+From: husky-port <husky-port@localhost>
+Date: Fri, 11 Dec 2026 21:34:46 -0500
+Subject: [PATCH] xnu/hfs: build against xnu-8796 (no IOMallocDataShareable
+ there)
+
+hfs.patch, brought in with the APFS work, uses IOMallocDataShareable,
+IOMallocZeroDataShareable and IOFreeDataShareable, which xnu-8796 does not have:
+make kernel stopped in hfs_journal.c. In xnu-8796 the one data heap,
+KHEAP_DATA_BUFFERS, is the shareable one (the private/shareable split came
+later), so IOMallocData, IOMallocZeroData and IOFreeData are the same thing.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ xnu/hfs/hfs.patch | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/xnu/hfs/hfs.patch b/xnu/hfs/hfs.patch
+index bf64f37..89ee84b 100644
+--- a/xnu/hfs/hfs.patch
++++ b/xnu/hfs/hfs.patch
+@@ -267,9 +267,10 @@
+  #define hfs_malloc_zero_data(size) _io_malloc(IOMallocZeroData, size)
+  
+ +// Wrapper to allocate shareable data only memory region which doesn't contain any
+-+// pointers or kernel addresses.
+-+#define hfs_malloc_data_shareable(size) _io_malloc(IOMallocDataShareable, size)
+-+#define hfs_malloc_zero_data_shareable(size) _io_malloc(IOMallocZeroDataShareable, size)
+++// pointers or kernel addresses. (xnu-8796 has one data heap, KHEAP_DATA_BUFFERS, the shareable one: the private/
+++// shareable split and IOMallocDataShareable came later, xnu-12377)
+++#define hfs_malloc_data_shareable(size) _io_malloc(IOMallocData, size)
+++#define hfs_malloc_zero_data_shareable(size) _io_malloc(IOMallocZeroData, size)
+ +
+  // Wrapper to allocate an array which contains pointers or kernel addresses.
+  #define hfs_new(type, count) _io_new(IONew, type, count)
+@@ -284,7 +285,7 @@
+  
+ +// Wrapper to release a memory region which doesn't contain any pointers or
+ +// kernel addresses, and is allocated on the shareable data heap
+-+#define hfs_free_data_shareable(ptr, size) _io_free(IOFreeDataShareable, ptr, size)
+++#define hfs_free_data_shareable(ptr, size) _io_free(IOFreeData, ptr, size)
+ +
+  // Wrapper to release an array which contains pointers or kernel addresses.
+  #define hfs_delete(ptr, type, count) _io_delete(IODelete, ptr, type, count)
+-- 
+2.43.0
+

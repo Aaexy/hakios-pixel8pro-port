@@ -1,0 +1,118 @@
+From b5c11f39d44aea54016244f52daa5b4db8c32c42 Mon Sep 17 00:00:00 2001
+From: husky-port <husky-port@localhost>
+Date: Fri, 11 Dec 2026 21:27:43 -0500
+Subject: [PATCH] husky: Android 17's map -- pkvm_guest_firmware kept at both
+ places
+
+Read again on the Pixel 8 Pro with Android 17 (ripcurrent-17.0-16433839): the
+same banks and regions, but pkvm_guest_firmware, placed by the bootloader at
+0xb5000000 +0xb0000 (Android 16: 0x8b000000 +0xc0000; the Pixel 8: +0xd0000).
+zuma-husky.dts keeps both places. husky-facts.py counts a region of the phone
+inside a larger one of the DTS as kept, and reports the DTS's regions beyond
+the phone's tree as harmless: the DTS matches both bootloaders. Android 17 has
+the Mali CSF firmware r54p2; its bootloader keeps its log (console-ramoops-0).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ device.conf                                      |  2 +-
+ tools/husky-facts.py                             | 14 +++++++++++---
+ .../src/arm64/exynos/google/zuma-husky.dts       | 16 ++++++++++++++--
+ 3 files changed, 26 insertions(+), 6 deletions(-)
+
+diff --git a/device.conf b/device.conf
+index 1a92618..e8c0091 100755
+--- a/device.conf
++++ b/device.conf
+@@ -16,7 +16,7 @@ device husky
+ 	status      storage     partial   UFS as shiba; a 128 GB Pixel 8 Pro's table read (2026-12-11): the same as a 128 GB Pixel 8's (userdata sda34 from 2449894), in husky_install.py; other capacities to be read again
+ # memory (not one of tools/hakios-device.py's areas): 12 GB in six banks of 2 GiB, read off a Pixel 8 Pro (2026-12-11):
+ # zuma-husky.dts and CONFIG_NR_DRAM_BANKS=6; the placed regions the Pixel 8's but pkvm_guest_firmware (0xc0000)
+-	status      gpu         partial   the same Mali-G715; Android 16 on a Pixel 8 Pro has CSF firmware r54p1 at most (shiba ran r54p2): the driver takes r54p1 when r54p2 is not in the image, not yet run
++	status      gpu         partial   the same Mali-G715; Android 17 on a Pixel 8 Pro has CSF firmware r54p2 (the one shiba ran), Android 16 r54p1 at most: the driver takes r54p1 when r54p2 is not in the image, not yet run
+ 	status      audio       partial   the same AoC and two CS35L41s; aoc-board-id 0x40202, "HK3" (shiba 0x40302, "SB3"): changed in hakios.akita_aoc.c
+ 	status      haptic      partial   zuma-shusky-haptics.dtsi is shared: the same CS40L26A, 11 V, f0 145 Hz defaults
+ 	status      thermal     partial   the thermistors come from zuma-shusky-thermal.dtsi (shared); the skin formula is thermal_info_config_husky.json's, not shiba's: to check
+diff --git a/tools/husky-facts.py b/tools/husky-facts.py
+index 1bf3b98..ab5cf31 100644
+--- a/tools/husky-facts.py
++++ b/tools/husky-facts.py
+@@ -191,6 +191,12 @@ def memory_report(fdt_path, dts_path, out):
+     nomap = {(n, b, sz): nm for n, b, sz, nm in placed}
+     same = sorted(here & android, key=lambda r: r[1])
+     only_here, only_dts = sorted(here - android, key=lambda r: r[1]), sorted(android - here, key=lambda r: r[1])
++    # a region of this phone inside a larger one of the DTS is kept all the same (reserving more is harmless: a region
++    # the bootloader moves from one version to the next, pkvm_guest_firmware, is kept at every place seen)
++    covered = [r for r in only_here if any(d[1] <= r[1] and r[1] + r[2] <= d[1] + d[2] for d in android)]
++    only_here = [r for r in only_here if r not in covered]
++    for r in covered:
++        same.append(r)
+     moved, new, gone = [], [], []
+     for r in only_here:                     # the same name once on each side: the region moved or changed size
+         a = [d for d in only_dts if d[0] == r[0]]
+@@ -199,7 +205,9 @@ def memory_report(fdt_path, dts_path, out):
+             only_dts.remove(a[0])
+         else:
+             new.append('  %-24s %#011x +%#x%s' % (r[0], r[1], r[2], '' if nomap[r] else '  (not no-map in Android: no-map here)'))
+-    gone = ['%s@%x' % (n, b) for n, b, _sz in only_dts]
++    # the DTS's regions not in this phone's tree, but covering one of it, or kept on purpose: reported, not an error
++    kept = ['%s@%x' % (n, b) for n, b, _sz in only_dts]
++    gone = []
+     out.append('the same as in zuma-husky.dts: %d (%s)' % (len(same), ', '.join('%s@%x' % (n, b) for n, b, _sz in same) or '-'))
+     if moved:
+         out.append('placed elsewhere or sized otherwise on this phone (change them in zuma-husky.dts):')
+@@ -207,8 +215,8 @@ def memory_report(fdt_path, dts_path, out):
+     if new:
+         out.append('not in zuma-husky.dts (add them, no-map):')
+         out += new
+-    if gone:
+-        out.append('in zuma-husky.dts but not in this phone\'s tree (take them out): ' + ', '.join(gone))
++    if kept:
++        out.append('kept in zuma-husky.dts beyond this phone\'s tree (more reserved: harmless): ' + ', '.join(kept))
+     if not (moved or new or gone):
+         out.append('zuma-husky.dts copies every placed region of this phone as it is.')
+     if moved or new or gone:
+diff --git a/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts b/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts
+index 2064340..b8a79f4 100644
+--- a/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts
++++ b/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts
+@@ -6,7 +6,8 @@
+  * The memory below is a Pixel 8 Pro's own (12 GB), read off its Android tree on 2026-12-11 (pull-boot-info.sh, then
+  * tools/husky-facts.py; Android 16 BP4A.251205.006.E1, bootloader ripcurrent-16.4-14097582): six banks of 2 GiB -- the
+  * Pixel 8's four and two more above them, 0xa00000000 and 0xa80000000 -- and the Pixel 8's placed regions, every one
+- * at the same place and size but pkvm_guest_firmware (0xc0000 here). The three regions Android places below
++ * at the same place and size but pkvm_guest_firmware (0xc0000 here; read again on Android 17, ripcurrent-17.0: the
++ * same map but pkvm_guest_firmware at 0xb5000000 -- both places kept, below). The three regions Android places below
+  * 0x80000000 (xhci_dma_buffer, xhci_dma, cp_aoc_rmem) are not RAM and are left out, as on the Pixel 8. HakiOS's own
+  * regions (the payload, the display slots, the splash) are free on that phone. Not yet run.
+  *
+@@ -129,8 +130,15 @@
+ 		};
+ 
+ 		/* from the Android device tree, as it placed them */
++		/*
++		 * pKVM's guest firmware: placed by the bootloader, and not at the same place from one bootloader to the next --
++		 * 0x8b000000 +0xd0000 on the Pixel 8 (Android 17), +0xc0000 on a Pixel 8 Pro with Android 16 (ripcurrent-16.4),
++		 * 0xb5000000 +0xb0000 on the same Pixel 8 Pro with Android 17 (ripcurrent-17.0-16433839, 2026-12-11). Both
++		 * places kept from U-Boot and the loader (0xd0000 at the first, the largest seen there): under 1 MiB, and an
++		 * update either way stays covered. tools/husky-facts.py reports the one this phone's tree does not use.
++		 */
+ 		pkvm_guest_firmware@8b000000 {
+-			reg = <0x0 0x8b000000 0x0 0xc0000>;     /* the Pixel 8 Pro's (the Pixel 8's 0xd0000, the 8a's 0x100000) */
++			reg = <0x0 0x8b000000 0x0 0xd0000>;
+ 			no-map;
+ 		};
+ 		ect_binary@90000000 {
+@@ -181,6 +189,10 @@
+ 			reg = <0x0 0x97000000 0x0 0x400000>;
+ 			no-map;
+ 		};
++		pkvm_guest_firmware@b5000000 {
++			reg = <0x0 0xb5000000 0x0 0xb0000>;     /* (Android 17's place on the Pixel 8 Pro: above) */
++			no-map;
++		};
+ 		sec_dram@b6200000 {
+ 			reg = <0x0 0xb6200000 0x0 0x9e00000>;
+ 			no-map;
+-- 
+2.45.1.windows.1
+

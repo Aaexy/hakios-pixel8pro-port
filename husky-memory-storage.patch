@@ -1,0 +1,239 @@
+From 16926e5b744690b486d65059b4959c0ead6265fe Mon Sep 17 00:00:00 2001
+From: husky-port <husky-port@localhost>
+Date: Fri, 11 Dec 2026 20:40:48 -0500
+Subject: [PATCH] husky: the memory and storage read off a Pixel 8 Pro (12 GB,
+ 128 GB)
+
+pull-boot-info.sh run on a Pixel 8 Pro (Android 16 BP4A.251205.006.E1,
+bootloader ripcurrent-16.4-14097582), read by tools/husky-facts.py:
+- six banks of 2 GiB, the Pixel 8's four and 0xa00000000, 0xa80000000:
+  zuma-husky.dts's memory@ node, CONFIG_NR_DRAM_BANKS=6;
+- the placed regions in DRAM the Pixel 8's, every one, but
+  pkvm_guest_firmware, 0xc0000 (the Pixel 8's 0xd0000); HakiOS's payload,
+  display slots and splash free on it; HUSKY_MEMORY_CHECKED defined;
+- LUN 0's table, consistent (header, entries, CRCs, sysfs): the 128 GB
+  Pixel 8's numbers exactly, now in husky_install.py.
+The scripts' adb paths are kept from Git Bash's path conversion
+(MSYS2_ARG_CONV_EXCL): on Windows nothing was pushed or pulled.
+husky-facts.py leaves out the regions outside every bank (not RAM, as the DTS
+does); its test no longer assumes the DTS's bank count. The DTS compiles
+(cpp, dtc) and husky-facts.py finds it the phone's map.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ device.conf                                   |  6 +++---
+ pull-boot-info.sh                             |  4 ++++
+ pull-firmware.sh                              |  4 ++++
+ tests/husky-facts-test.py                     | 13 +++++++-----
+ tools/husky-facts.py                          |  6 ++++++
+ tools/husky_install.py                        | 20 +++++++++++--------
+ u-boot/files/configs/hakios_husky_defconfig   |  5 +++--
+ .../src/arm64/exynos/google/zuma-husky.dts    | 19 ++++++++++++------
+ 8 files changed, 53 insertions(+), 24 deletions(-)
+
+diff --git a/device.conf b/device.conf
+index 22f2192..c99280a 100755
+--- a/device.conf
++++ b/device.conf
+@@ -13,9 +13,9 @@ device husky
+ 	status      buttons     partial   the same gpio keys as shiba (expected)
+ 	status      cpu         partial   the same 9 cores
+ 	status      usb         partial   the same DWC3/eUSB2 as shiba
+-	status      storage     partial   UFS as shiba; the Pro's capacities (128 GB-1 TB) change the partition numbers: darwin-write.py's checks to be redone from this phone
+-# memory (not one of tools/hakios-device.py's areas): 12 GB (shiba: 8 GB): zuma-husky.dts's memory@ banks and carve-outs to
+-# be taken from this phone (the U-Boot build stops until then: HUSKY_MEMORY_CHECKED)
++	status      storage     partial   UFS as shiba; a 128 GB Pixel 8 Pro's table read (2026-12-11): the same as a 128 GB Pixel 8's (userdata sda34 from 2449894), in husky_install.py; other capacities to be read again
++# memory (not one of tools/hakios-device.py's areas): 12 GB in six banks of 2 GiB, read off a Pixel 8 Pro (2026-12-11):
++# zuma-husky.dts and CONFIG_NR_DRAM_BANKS=6; the placed regions the Pixel 8's but pkvm_guest_firmware (0xc0000)
+ 	status      gpu         partial   the same Mali-G715 and CSF firmware family as shiba
+ 	status      audio       partial   the same AoC and two CS35L41s; aoc-board-id 0x40202, "HK3" (shiba 0x40302, "SB3"): changed in hakios.akita_aoc.c
+ 	status      haptic      partial   zuma-shusky-haptics.dtsi is shared: the same CS40L26A, 11 V, f0 145 Hz defaults
+diff --git a/pull-boot-info.sh b/pull-boot-info.sh
+index 5e82fd0..cbc1081 100755
+--- a/pull-boot-info.sh
++++ b/pull-boot-info.sh
+@@ -23,6 +23,10 @@
+ # Root reads go through /data/local/tmp/hakios-info, which is made world-readable, pulled and removed again, as
+ # devices/redwood/pull-firmware-root.sh does. Nothing else on the phone is changed: dd only ever READS a partition.
+ set -e -o pipefail
++# Git Bash on Windows rewrites an argument that looks like a POSIX path (/data/local/tmp/...) into a Windows one
++# (C:/Program Files/Git/data/...) before adb.exe sees it: nothing pulled, nothing pushed (2026-12-11, on a Pixel 8 Pro).
++# The phone's paths are kept as they are; this computer's (/c/...) are still made Windows ones for adb.exe and python.
++export MSYS2_ARG_CONV_EXCL="/data;/sys;/proc;/dev;/vendor"
+ here=$(cd "$(dirname "$0")" && pwd)
+ cd "$here/../.."
+ PATH=$PWD/tools/macos-bin/platform-tools:$PWD/tools/win-bin/platform-tools:$PATH
+diff --git a/pull-firmware.sh b/pull-firmware.sh
+index 4af6889..07c3aff 100755
+--- a/pull-firmware.sh
++++ b/pull-firmware.sh
+@@ -11,6 +11,10 @@
+ #
+ # Needs the phone on adb with root (Magisk). Only reads: /vendor/firmware is copied to a staging folder by su and pulled.
+ set -e -o pipefail
++# Git Bash on Windows rewrites an argument that looks like a POSIX path (/data/local/tmp/...) into a Windows one
++# (C:/Program Files/Git/data/...) before adb.exe sees it: nothing pulled, nothing pushed (2026-12-11, on a Pixel 8 Pro).
++# The phone's paths are kept as they are; this computer's (/c/...) are still made Windows ones for adb.exe and python.
++export MSYS2_ARG_CONV_EXCL="/data;/sys;/proc;/dev;/vendor"
+ here=$(cd "$(dirname "$0")" && pwd)
+ cd "$here/../.."
+ command -v adb >/dev/null || PATH=$HOME/bin:$PATH
+diff --git a/tests/husky-facts-test.py b/tests/husky-facts-test.py
+index 1b97e78..ce44ed2 100644
+--- a/tests/husky-facts-test.py
++++ b/tests/husky-facts-test.py
+@@ -4,8 +4,8 @@
+ usage: devices/husky/tests/husky-facts-test.py
+ 
+   1. a device tree with zuma-husky.dts's own banks and regions: it must say the DTS matches;
+-  2. one with 12 GiB in six banks, a region moved, one added and one over the display slots: it must say what to change
+-     (CONFIG_NR_DRAM_BANKS=6, the moved and the new region, the overlap) and that the DTS does not match;
++  2. one with two banks more than the DTS's, a region moved, one added and one over the display slots: it must say what to change
++     (CONFIG_NR_DRAM_BANKS, the new banks, the moved and the new region, the overlap) and that the DTS does not match;
+   3. a GPT made with the Pixel 8's own numbers (devices/shiba's shiba_install.py, read off a Pixel 8): it must give
+      back exactly those numbers;
+   4. the same with userdata not the last partition: it must refuse.
+@@ -137,13 +137,16 @@ def main():
+                     ['zuma-husky.dts already has these banks', 'copies every placed region', 'VERDICT, memory: zuma-husky.dts matches',
+                      'hakios-display  0x0eb000000 +0x2e08000: free'], ['overlaps'])
+         # 2
+-        big = banks + [(0xa00000000, 0x80000000), (0xa80000000, 0x80000000)]
++        top = max(b + sz for b, sz in banks)                         # two more banks above the DTS's own
++        big = banks + [(top, 0x80000000), (top + 0x80000000, 0x80000000)]
+         moved = [(n, b + 0x100000 if n == 'tpu_fw' else b, s) for n, b, s in regions]
+         moved.append(('new_region', 0xec000000, 0x200000))           # inside the display slots
+         open(os.path.join(t, 'fdt.dtb'), 'wb').write(fdt(tree(big, moved, [('cma_dyn', 0x1000000, (0x880000000, 0x80000000))])))
+         out = run(t)
+-        ok &= check('2. 12 GiB, a region moved, one new over the slots', out,
+-                    ['6 banks, 12.00 GiB', 'CONFIG_NR_DRAM_BANKS=6', '<0xa 0x80000000 0x0 0x80000000>',
++        ok &= check('2. two banks more, a region moved, one new over the slots', out,
++                    ['%d banks, %.2f GiB' % (len(big), sum(sz for _b, sz in big) / 2**30),
++                     'CONFIG_NR_DRAM_BANKS=%d' % len(big),
++                     '<0x%x 0x%08x 0x0 0x80000000>' % ((top + 0x80000000) >> 32, (top + 0x80000000) & 0xffffffff),
+                      'placed elsewhere or sized otherwise on this phone', 'tpu_fw', 'not in zuma-husky.dts (add them, no-map):', 'new_region',
+                      'overlaps new_region', 'does NOT match yet', 'cma_dyn'])
+         os.remove(os.path.join(t, 'fdt.dtb'))
+diff --git a/tools/husky-facts.py b/tools/husky-facts.py
+index 3a292ee..1bf3b98 100644
+--- a/tools/husky-facts.py
++++ b/tools/husky-facts.py
+@@ -180,6 +180,12 @@ def memory_report(fdt_path, dts_path, out):
+     out.append('')
+     out.append('== /reserved-memory (fdt.dtb): %d placed regions, %d that Linux places itself' % (len(placed), len(dynamic)))
+     placed.sort(key=lambda r: r[1])
++    # (regions outside every bank -- SRAM, device memory below 0x80000000 -- are not RAM U-Boot or the loader could
++    # hand out: zuma-husky.dts copies the ones in DRAM)
++    outside = [r for r in placed if not any(r[1] < bb + bs and bb < r[1] + r[2] for bb, bs in banks)]
++    placed = [r for r in placed if r not in outside]
++    if outside:
++        out.append('outside the memory banks, not copied (not RAM): ' + ', '.join('%s@%x' % (r[0], r[1]) for r in outside))
+     android = {(n, b, sz) for n, b, sz in dts_reserved if n not in OURS}
+     here = {(n, b, sz) for n, b, sz, _nm in placed}
+     nomap = {(n, b, sz): nm for n, b, sz, nm in placed}
+diff --git a/tools/husky_install.py b/tools/husky_install.py
+index f3464f9..a279865 100644
+--- a/tools/husky_install.py
++++ b/tools/husky_install.py
+@@ -10,20 +10,24 @@ and carve.py and darwin-write.py stop (require_facts) until they are filled in f
+     /sys/class/block/sdaN/{partition,start,size} (sdaN: readlink /dev/block/by-name/userdata);
+   - the table's entry count, its LBA and the usable range from the GPT header (LBA 1 of gpt-sda-head.bin).
+ Check every number twice: they decide where a new table is written.
++
++READ OFF A PIXEL 8 PRO, 128 GB, on 2026-12-11 (pull-boot-info.sh -> tools/husky-facts.py: the GPT header and entries,
++their CRCs and sysfs agree): the very numbers of the Pixel 8 of the same size. ANOTHER CAPACITY (256 GB, 512 GB, 1 TB)
++HAS OTHER NUMBERS: read them off that phone again before carve.py or darwin-write.py runs on it.
+ """
+ import importlib.util
+ import os
+ import sys
+ 
+ BS = 4096                               # UFS's block (the same controller as the Pixel 8's: to be confirmed on this phone)
+-LUN0_BLOCKS = None                      # /sys/class/block/sda/size / 8
+-GPT_ENTRIES = None                      # the GPT header's entry count
+-GPT_ENTRIES_LBA = None                  # ... and the LBA of its entries
+-GPT_FIRST_USABLE = None
+-GPT_LAST_USABLE = None
+-USERDATA_ENTRY = None                   # N of sdaN for userdata
+-USERDATA_FIRST = None                   # its first LBA (4096-byte blocks)
+-DARWIN_ENTRY = None                     # the first free entry once the table is made longer (USERDATA_ENTRY + 1 if last)
++LUN0_BLOCKS = 31196160                      # /sys/class/block/sda/size / 8
++GPT_ENTRIES = 34                      # the GPT header's entry count
++GPT_ENTRIES_LBA = 2                  # ... and the LBA of its entries
++GPT_FIRST_USABLE = 6
++GPT_LAST_USABLE = 31196154
++USERDATA_ENTRY = 34                   # N of sdaN for userdata
++USERDATA_FIRST = 2449894                   # its first LBA (4096-byte blocks)
++DARWIN_ENTRY = 35                     # the first free entry once the table is made longer (USERDATA_ENTRY + 1 if last)
+ GPT_ENTRIES_AFTER = 64                  # the table made longer: 64 entries (as on the Pixel 8)
+ UFS_HOST = '13200000.ufs'               # sysfs: /sys/class/block/sda/device leads through the UFS controller's node
+ 
+diff --git a/u-boot/files/configs/hakios_husky_defconfig b/u-boot/files/configs/hakios_husky_defconfig
+index 766ca09..8ffe53f 100644
+--- a/u-boot/files/configs/hakios_husky_defconfig
++++ b/u-boot/files/configs/hakios_husky_defconfig
+@@ -15,8 +15,9 @@ CONFIG_SYS_MALLOC_LEN=0x2000000
+ CONFIG_SYS_MALLOC_F_LEN=0x16000
+ CONFIG_TARGET_EXYNOS_MOBILE=y
+ CONFIG_HAKIOS_ZUMA=y
+-# four banks of 2 GiB (zuma-husky.dts, from the phone's memory@... nodes); U-Boot runs in the highest (zuma.patch)
+-CONFIG_NR_DRAM_BANKS=4
++# six banks of 2 GiB (zuma-husky.dts, from a Pixel 8 Pro's memory@... nodes, 2026-12-11; the Pixel 8 has four); U-Boot
++# runs in the highest, 0xa80000000 (zuma.patch), outside every range Linux's own carve-outs are taken from
++CONFIG_NR_DRAM_BANKS=6
+ CONFIG_DEFAULT_DEVICE_TREE="exynos/google/zuma-husky"
+ CONFIG_OF_UPSTREAM=y
+ CONFIG_SYS_BOOTM_LEN=0x2000000
+diff --git a/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts b/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts
+index b03b159..2064340 100644
+--- a/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts
++++ b/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts
+@@ -2,10 +2,13 @@
+ /*
+  * The Pixel 8 Pro (husky, Google Tensor G3 "zuma") for HakiOS's U-Boot -- ported from the Pixel 8 (shiba) file.
+  *
+- * HUSKY PORT, NOT YET CHECKED ON A PHONE: the panel is google-hk3, 1344 x 2992 (zuma-husky-display.dtsi, zuma-husky-touch.dtsi
+- * goog,display-resolution); the Pixel 8 Pro has 12 GB of RAM, not 8, so the memory@ banks and the /reserved-memory regions
+- * below are the Pixel 8's and MUST be replaced by this phone's own (pull-boot-info.sh -> boot-info/fdt.dtb). Until then
+- * the build stops on purpose (HUSKY_MEMORY_CHECKED).
++ * HUSKY PORT: the panel is google-hk3, 1344 x 2992 (zuma-husky-display.dtsi, zuma-husky-touch.dtsi goog,display-resolution).
++ * The memory below is a Pixel 8 Pro's own (12 GB), read off its Android tree on 2026-12-11 (pull-boot-info.sh, then
++ * tools/husky-facts.py; Android 16 BP4A.251205.006.E1, bootloader ripcurrent-16.4-14097582): six banks of 2 GiB -- the
++ * Pixel 8's four and two more above them, 0xa00000000 and 0xa80000000 -- and the Pixel 8's placed regions, every one
++ * at the same place and size but pkvm_guest_firmware (0xc0000 here). The three regions Android places below
++ * 0x80000000 (xhci_dma_buffer, xhci_dma, cp_aoc_rmem) are not RAM and are left out, as on the Pixel 8. HakiOS's own
++ * regions (the payload, the display slots, the splash) are free on that phone. Not yet run.
+  *
+  * Google's bootloader starts U-Boot from RAM (fastboot boot), as it would start Linux; U-Boot starts the HakiOS
+  * loader from the boot image's ramdisk (cmd/hakios.c). U-Boot has no driver for any of zuma's blocks (no clocks,
+@@ -24,6 +27,8 @@
+ 
+ /dts-v1/;
+ 
++/* checked against a Pixel 8 Pro's own tree (above): take it out to make the build stop again for another check */
++#define HUSKY_MEMORY_CHECKED
+ #ifndef HUSKY_MEMORY_CHECKED
+ #error "zuma-husky.dts: memory@ and /reserved-memory are still the Pixel 8's (8 GB); take the Pixel 8 Pro's (12 GB) from boot-info/fdt.dtb, then define HUSKY_MEMORY_CHECKED"
+ #endif
+@@ -67,7 +72,9 @@
+ 		reg = <0x0 0x80000000 0x0 0x80000000>,
+ 		      <0x8 0x80000000 0x0 0x80000000>,
+ 		      <0x9 0x00000000 0x0 0x80000000>,
+-		      <0x9 0x80000000 0x0 0x80000000>;
++		      <0x9 0x80000000 0x0 0x80000000>,
++		      <0xa 0x00000000 0x0 0x80000000>,     /* the Pixel 8 Pro's 4 GB more */
++		      <0xa 0x80000000 0x0 0x80000000>;
+ 	};
+ 
+ 	psci {
+@@ -123,7 +130,7 @@
+ 
+ 		/* from the Android device tree, as it placed them */
+ 		pkvm_guest_firmware@8b000000 {
+-			reg = <0x0 0x8b000000 0x0 0xd0000>;     /* the Pixel 8's (the 8a's is 0x100000) */
++			reg = <0x0 0x8b000000 0x0 0xc0000>;     /* the Pixel 8 Pro's (the Pixel 8's 0xd0000, the 8a's 0x100000) */
+ 			no-map;
+ 		};
+ 		ect_binary@90000000 {
+-- 
+2.45.1.windows.1
+

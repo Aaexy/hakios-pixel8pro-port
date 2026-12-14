@@ -1,0 +1,105 @@
+diff --git a/drivers/power/hakios.akita_battery.c b/drivers/power/hakios.akita_battery.c
+index a898dee..08552f7 100644
+--- a/drivers/power/hakios.akita_battery.c
++++ b/drivers/power/hakios.akita_battery.c
+@@ -14,9 +14,12 @@
+  *
+  * The chips (Android: /sys/class/power_supply/maxfg is 11-0036, main-charger 11-0069), registers little-endian words
+  * for the gauge, bytes for the charger. The scales were read against Android's own values on this phone (2026-11-02):
+- *   gauge 0x36: 0x00 Status (bit 3: no battery), 0x05 RepCap and 0x10 FullCapRep and 0x18 DesignCap in 2 mAh,
++ *   gauge 0x36: 0x00 Status (bit 3: no battery), 0x05 RepCap and 0x23 FullCapNom and 0x18 DesignCap in 2 mAh,
+  *               0x06 RepSOC in 1/256 %, 0x08 Temp in 1/256 C, 0x09 VCell in 78.125 uV, 0x0a Current in 312.5 uA
+  *               (signed, more than 0 while charging), 0x17 Cycles in 1/100 of a cycle
++ *   (the Pixel 8 Pro, 2026-12-13, against Android's maxfg on the same phone: RepCap 4240 mAh / charge_counter 4244,
++ *   DesignCap 5022 / charge_full_design 5022, Cycles 638 / 638, RepSOC 99.8 % / 99; Android's charge_full, 4586, is
++ *   FullCapNom (0x23) -- not FullCapRep (0x10, 4204) -- and is what full_uah gives Darwin, for Settings' health: 91 %)
+  *   TCPC 0x25 (the USB-C port controller, TCPCI): 0x1d CC_STATUS (bit 4 the phone the sink; bits 1:0 / 3:2 CC1 / CC2:
+  *               what the source advertises, 1 default, 2 1.5 A, 3 3.0 A), 0x1e POWER_STATUS: the charger's type and current
+  *   charger 0x69: 0xb4 CHG_INT_OK (bit 6 CHGIN_OK: a source on the USB port), 0xb6 CHG_DETAILS_01 (bits 3:0 CHG_DTLS:
+@@ -287,7 +290,7 @@ battery_read(struct hakios_battery_state *s)
+ 
+ 	if (!gauge_word(0x00, &status, false) || !gauge_word(0x05, &rep_cap, false) || !gauge_word(0x06, &soc, false) ||
+ 	    !gauge_word(0x08, &temp, true) || !gauge_word(0x09, &vcell, false) || !gauge_word(0x0a, &current, true) ||
+-	    !gauge_word(0x10, &full, false) || !gauge_word(0x17, &cycles, false) || !gauge_word(0x18, &design, false) ||
++	    !gauge_word(0x23, &full, false) || !gauge_word(0x17, &cycles, false) || !gauge_word(0x18, &design, false) ||
+ 	    !read_regs(CHARGER, 0xb4, &int_ok, 1) || !read_regs(CHARGER, 0xb6, &details, 1)) {
+ 		return false;
+ 	}
+@@ -438,6 +441,43 @@ usb_repeater_check(bool external, bool was_external)
+ 	}
+ }
+ 
++/*
++ * THE EMPTY BATTERY: the phone shut down properly -- the file systems synced and unmounted, then powered off as iOS's
++ * Shut Down does (reboot_kernel RB_HALT -> hakios_platform_halt) -- before the PMIC cuts it at the end of the charge,
++ * which would leave /var's journal to be replayed and the last seconds of writes lost. Off the cable, three readings in
++ * a row (15 s): the gauge's charge under battery_stop= percent (1: at 0 %; 0 never) or the cell under battery_stop_mv=
++ * millivolts (3300; 0 never). battery_stop_dry=1, for tests: only said, once, whether on the cable or not.
++ */
++extern int reboot_kernel(int howto, char *message);
++#define RB_HALT                 0x08
++
++static uint32_t stop_percent = 1, stop_mv = 3300, stop_dry;
++static unsigned low_reads;
++
++static void
++battery_low_check(const struct hakios_battery_state *s)
++{
++	bool low = s->present && ((stop_percent && s->percent_hundredths < (int32_t)stop_percent * 100) ||
++	    (stop_mv && s->voltage_uv > 0 && s->voltage_uv < (int32_t)stop_mv * 1000));
++
++	if (!low || (s->external && !stop_dry)) {
++		low_reads = 0;
++		return;
++	}
++	if (++low_reads != 3) {
++		return;
++	}
++	if (stop_dry) {
++		printf("akita battery: battery_stop_dry: the phone would be shut down now (%d.%02d%%, %d mV, %s; battery_stop=%u "
++		    "battery_stop_mv=%u)\n", s->percent_hundredths / 100, s->percent_hundredths % 100, s->voltage_uv / 1000,
++		    s->external ? "on a charger: it would not be" : "off the cable", stop_percent, stop_mv);
++		return;
++	}
++	printf("\n--- akita battery: the battery is empty (%d.%02d%%, %d mV) three readings in a row, off the cable: the phone "
++	    "is shut down ---\n", s->percent_hundredths / 100, s->percent_hundredths % 100, s->voltage_uv / 1000);
++	(void)reboot_kernel(RB_HALT, (char *)"akita battery: the battery is empty");
++}
++
+ static void
+ akita_battery_thread(__unused void *parameter, __unused wait_result_t result)
+ {
+@@ -448,6 +488,11 @@ akita_battery_thread(__unused void *parameter, __unused wait_result_t result)
+ 	bool was_external = true;
+ 
+ 	PE_parse_boot_argn("battery_say", &say, sizeof(say));
++	PE_parse_boot_argn("battery_stop", &stop_percent, sizeof(stop_percent));
++	PE_parse_boot_argn("battery_stop_mv", &stop_mv, sizeof(stop_mv));
++	PE_parse_boot_argn("battery_stop_dry", &stop_dry, sizeof(stop_dry));
++	printf("akita battery: shut down when empty: under %u %% or %u mV, off the cable%s\n", stop_percent, stop_mv,
++	    stop_dry ? " (battery_stop_dry: only said)" : "");
+ 	for (unsigned tick = 0;; tick++) {
+ 		if (battery_read(&s)) {
+ 			if (reads == 0) {
+@@ -456,6 +501,7 @@ akita_battery_thread(__unused void *parameter, __unused wait_result_t result)
+ 			reads++;
+ 			hakios_battery_report(&s);
+ 			usb_repeater_check(s.external, was_external);
++			battery_low_check(&s);
+ 			was_external = s.external;
+ 			if (say != 0 && tick % say == 0) {
+ 				/* (the coulomb counter in uAh -- its drop over minutes, unplugged, is the phone's mean draw -- and the
+@@ -468,11 +514,11 @@ akita_battery_thread(__unused void *parameter, __unused wait_result_t result)
+ 			}
+ 			if (tick % 60 == 0) {           /* every five minutes, and the first */
+ 				printf("akita battery: %d.%02d%%, %d mV, %d mA, %d.%d C, %s (CHG_DTLS %d), %d of %d mAh, "
+-				    "%d cycles (%u reads, %u failed)\n", s.percent_hundredths / 100, s.percent_hundredths % 100,
++				    "%d cycles, %d mAh designed (%u reads, %u failed)\n", s.percent_hundredths / 100, s.percent_hundredths % 100,
+ 				    s.voltage_uv / 1000, s.current_ua / 1000, s.temperature_hundredths / 100,
+ 				    (s.temperature_hundredths % 100) / 10, s.external ? (s.status == 1 ? "charging" :
+ 				    s.status == 4 ? "full" : "on a charger, not charging") : "not on a charger", s.status,
+-				    s.charge_uah / 1000, s.full_uah / 1000, s.cycles, reads, failed);
++				    s.charge_uah / 1000, s.full_uah / 1000, s.cycles, s.design_uah / 1000, reads, failed);
+ 			}
+ 		} else {
+ 			failed++;

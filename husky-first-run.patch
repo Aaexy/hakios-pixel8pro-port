@@ -1,0 +1,66 @@
+From 2d0138af5ad6b2096d8cad6cd49a59cb71ecfbf0 Mon Sep 17 00:00:00 2001
+From: husky-port <husky-port@localhost>
+Date: Fri, 11 Dec 2026 21:10:10 -0500
+Subject: [PATCH] husky: the first run -- XNU up to user space on a Pixel 8 Pro
+
+Read off a video of the screen, as this bootloader (Android 16, ripcurrent-16.4)
+keeps no log over the restart: U-Boot on the hk3 panel, the loader, the kernel's
+verbose log, "Hello from user space on Darwin!", the initproc panic, the
+loader's reset about 18 s after the screen went black.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../first-boot-2026-12-11-husky-hello.txt     | 27 +++++++++++++++++++
+ device.conf                                   |  2 +-
+ 2 files changed, 28 insertions(+), 1 deletion(-)
+ create mode 100644 boot-info/first-boot-2026-12-11-husky-hello.txt
+
+diff --git a/boot-info/first-boot-2026-12-11-husky-hello.txt b/boot-info/first-boot-2026-12-11-husky-hello.txt
+new file mode 100644
+index 0000000..1e971e0
+--- /dev/null
++++ b/boot-info/first-boot-2026-12-11-husky-hello.txt
+@@ -0,0 +1,27 @@
++The Pixel 8 Pro's first run (husky, 2026-12-11): `FIRST_ARGS="cpus=1" devices/husky/mk-first-boot.sh`, the base
++repository's prebuilt hakios-kernel and prebuilt/userland/hello, `fastboot boot` from RAM. Android 16 BP4A.251205.006.E1,
++bootloader ripcurrent-16.4-14097582, slot b.
++
++NO LOG CAME BACK: this bootloader keeps neither its own log (no /proc/bldrlog, /sys/fs/pstore empty after the run and
++after a plain `adb reboot`) nor Android's ramoops, so the lines below were read off a video of the screen (4K, 23.98 fps;
++timings from the video's start, `fastboot boot` a few seconds before):
++
++  25 s   the bootloader's logo gone, U-Boot's text on the screen (the framebuffer at 0xfac00000 right: 1344 x 2992)
++  39 s   the loader's banner (XNULOADER), then its lines
++  40.6 s the kernel's verbose log on the screen, ending (as the Pixel 8's first run, 2026-11-22):
++           load_init_program: attempting to load /sbin/launchd
++           Hello from user space on Darwin!
++           I am process 1, uid 0, console fd 0.
++           pid 1 exited -- no exit reason available -- (signal 0, exit 0)
++           coredump (launchd, pid 1): ... core dump failed: error 2
++           panic(cpu 0 caller ...): initproc exited ...
++           CORE 0 is the one that panicked. ...
++           Panicked task ...: pid 1: launchd
++           (15 lr/fp lines)
++  41-42 s the screen garbled (text drawn over text), then black
++  60 s   the bootloader's screen: the loader's reset after the kernel returned (ro.boot.bootreason "reboot,pin"),
++         Android up again; ~18 s of black, far from the cl0 watchdog's ~2.5 minutes
++
++So on a Pixel 8 Pro: Google's bootloader takes the image (header 4, LZ4, 64 MiB), U-Boot runs with zuma-husky.dts
++(12 GB, six banks), DECON0's trigger unmasked shows U-Boot's console on the hk3 panel, the loader starts the kernel,
++XNU boots to user space and runs process 1.
+diff --git a/device.conf b/device.conf
+index bb77b53..1a92618 100755
+--- a/device.conf
++++ b/device.conf
+@@ -11,7 +11,7 @@ device husky
+ 	status      display     partial   google-hk3 (Samsung), 1344 x 2992 (or 1008 x 2244), not shiba's 1080 x 2400: the driver reads the size the bootloader left, its buffers at display_slots_at (0xeb000000, reserved in zuma-husky.dts), hk3's brightness levels and refresh-rate commands; not yet run
+ 	status      touch       partial   STMicro FTM5 ("st,fts"): a driver written (hakios.akita_touch.c, touch_chip=fts: reset, chip id 36 40, scanning on, the event FIFO polled), not yet run; the same bus (spi_20), pins (IRQ gpn0-0, reset gpp21-2) and supplies (LDO4M 3.3 V, LDO25M) as shiba, so U-Boot's `zuma touch` should carry over; 1344 x 2992; mirrored axes possible (touch_flip=3)
+ 	status      buttons     partial   the same gpio keys as shiba (expected)
+-	status      cpu         partial   the same 9 cores
++	status      cpu         partial   the same 9 cores; FIRST RUN 2026-12-11 (cpus=1, prebuilt kernel): U-Boot, the loader and XNU up to user space -- "Hello from user space on Darwin!" read off the screen (boot-info/first-boot-2026-12-11-husky-hello.txt)
+ 	status      usb         partial   the same DWC3/eUSB2 as shiba
+ 	status      storage     partial   UFS as shiba; a 128 GB Pixel 8 Pro's table read (2026-12-11): the same as a 128 GB Pixel 8's (userdata sda34 from 2449894), in husky_install.py; other capacities to be read again
+ # memory (not one of tools/hakios-device.py's areas): 12 GB in six banks of 2 GiB, read off a Pixel 8 Pro (2026-12-11):
+-- 
+2.45.1.windows.1
+

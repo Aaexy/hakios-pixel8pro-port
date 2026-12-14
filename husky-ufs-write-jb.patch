@@ -1,0 +1,276 @@
+diff --git a/u-boot/files/board/samsung/exynos-mobile/hakios_zuma_ufs.c b/u-boot/files/board/samsung/exynos-mobile/hakios_zuma_ufs.c
+index a37ee51..7194f5b 100644
+--- a/u-boot/files/board/samsung/exynos-mobile/hakios_zuma_ufs.c
++++ b/u-boot/files/board/samsung/exynos-mobile/hakios_zuma_ufs.c
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0+
+ /*
+- * The Pixel 8's storage (UFS) for U-Boot's SCSI layer, READ ONLY towards its contents: the controller and the device
+- * brought up from cold, as Google's ufs-exynos.c and Linux's ufshcd do at boot.
++ * The Pixel 8's storage (UFS) for U-Boot's SCSI layer, READ ONLY towards its contents but for one stretch, darwin's data
++ * area (below): the controller and the device brought up from cold, as Google's ufs-exynos.c and Linux's ufshcd do at boot.
+  *
+  * Why from cold (INSTALL-PLAN.md, phase 1, runs 1-5 on 2026-11-23): Google's bootloader leaves the controller enabled
+  * and the link in Hibern8, but powers the UFS device off before it hands over -- its supply (ufs-vcc, gpp0-1) driven low
+@@ -32,8 +32,18 @@
+  * ATTRIBUTE and READ FLAG; and one write request, SET FLAG fDeviceInit, the device's own initialisation every host does
+  * at every boot (no descriptor, attribute or data written). SCSI: every command checked before it goes into the slot, as
+  * the kernel's driver checks them (hc_refusal): never the W flag, never data from host to device, a normal logical unit,
+- * and only READ(10), READ(16), TEST UNIT READY, REQUEST SENSE, INQUIRY, READ CAPACITY(10) or READ CAPACITY(16). U-Boot
+- * never writes the phone's storage; the only writes HakiOS ever makes are the kernel's, into darwin.
++ * and only READ(10), READ(16), TEST UNIT READY, REQUEST SENSE, INQUIRY, READ CAPACITY(10) or READ CAPACITY(16) -- and
++ * WRITE(10), there alone (2026-12-12, the Pixel 8 Pro: the data volume of Darwin kept between boots).
++ *
++ * The one write this file sends: WRITE(10) to logical unit 0, every one of its blocks inside darwin's data area -- the
++ * partition named "darwin" with APFS's type GUID in LUN 0's own GPT, from its block DATA_FIRST (past the Darwin volume and
++ * both cryptexes; xnuloader's BLOCK_WRITE_FIRST and the kernel's UFS_WRITE_FIRST, the same number) to its last. That
++ * stretch is read here, once, from the GPT (its header's and its entries' CRC32 checked) after the link is up; with no
++ * such partition, a GPT that does not check out or a stretch that is empty, every write is refused, as before. The
++ * check is made on the very UPIU and CDB that go into the slot, so nothing above this file (U-Boot's SCSI and EFI
++ * layers, the loader, the kernel) can write anywhere else, whatever it asks for. U-Boot itself never writes: its writes
++ * are the kernel's, through the loader (ufs_write=1 on the kernel's command line; without it nothing asks). U-Boot's
++ * WRITE(10) carries FUA, so a write that has come back is on the flash.
+  *
+  * One request at a time, in slot 0, polled. The request list, the command descriptor and the data buffer all BELOW 4 GB
+  * (Google's driver sets a 32-bit DMA mask; the bootloader's own lists are at 0xf8c3a000), cache-line flushed and
+@@ -51,6 +61,7 @@
+ #include <u-boot/crc.h>
+ #include <asm/cache.h>
+ #include <asm/io.h>
++#include <asm/unaligned.h>
+ #include <linux/delay.h>
+ #include <linux/dma-direction.h>
+ #include <linux/errno.h>
+@@ -203,6 +214,13 @@
+ 						 * the buffer at +1 MB */
+ #define DMA_BELOW		0xf0000000UL	/* below 4 GB, and below where hakios load puts the payload */
+ #define TIMEOUT_US		2000000		/* a request (the watchdog's net is about 100 s for everything) */
++#define DATA_FIRST		3145728ULL	/* darwin's first writable block (xnuloader BLOCK_WRITE_FIRST; 12-13: 12 GiB, the prefix volume below the data volume, which starts at 4194304) */
++#define DATA_LUN		0
++
++/* darwin's data area, in LUN 0's blocks: found in the GPT by find_darwin(); none until then, so no write */
++static bool wr_ok;
++static u64 wr_first, wr_last;
++static u32 wr_count, wr_refused;
+ 
+ struct zuma_ufs {
+ 	void __iomem *base;
+@@ -314,11 +332,13 @@ static const char *refusal(const u8 *upiu, u32 dw0)
+ 	u32 dd = dw0 & UTRD_DD_MASK;
+ 	u64 expected = (u64)upiu[12] << 24 | (u64)upiu[13] << 16 | (u64)upiu[14] << 8 | upiu[15];
+ 
+-	if (dd == UTRD_DD_OUT || dd == UTRD_DD_MASK)
++	if (dd == UTRD_DD_MASK)
++		return "data both ways";
++	if (dd == UTRD_DD_OUT && cdb[0] != 0x2a)
+ 		return "data from host to device";
+ 	if ((upiu[0] & 0x3f) != UPIU_COMMAND)
+ 		return "not a SCSI command";
+-	if (upiu[1] & UPIU_FLAG_WRITE)
++	if ((upiu[1] & UPIU_FLAG_WRITE) && cdb[0] != 0x2a)
+ 		return "the W flag";
+ 	if (upiu[2] & LUN_WELL_KNOWN)
+ 		return "a well-known logical unit";
+@@ -336,6 +356,22 @@ static const char *refusal(const u8 *upiu, u32 dw0)
+ 			return "a read whose length is not what the UPIU expects";
+ 		return NULL;
+ 	}
++	case 0x2a: {	/* WRITE(10): darwin's data area alone */
++		u64 lba = (u64)cdb[2] << 24 | (u64)cdb[3] << 16 | (u64)cdb[4] << 8 | cdb[5];
++		u64 blocks = (u64)cdb[7] << 8 | cdb[8];
++
++		if (dd != UTRD_DD_OUT || !(upiu[1] & UPIU_FLAG_WRITE) || (upiu[1] & UPIU_FLAG_READ))
++			return "a write without data to the device";
++		if (!blocks || expected != blocks * BLOCK)
++			return "a write whose length is not what the UPIU expects";
++		if (!wr_ok)
++			return "a write, and no data area of darwin found";
++		if (upiu[2] != DATA_LUN)
++			return "a write to another logical unit than darwin's";
++		if (lba < wr_first || lba + blocks - 1 > wr_last)
++			return "a write outside darwin's data area";
++		return NULL;
++	}
+ 	case 0x00:	/* TEST UNIT READY */
+ 		return dd == UTRD_DD_NONE && !expected ? NULL : "TEST UNIT READY with data";
+ 	case 0x03:	/* REQUEST SENSE */
+@@ -443,7 +479,8 @@ static int zuma_ufs_exec(struct udevice *dev, struct scsi_cmd *pccb)
+ 	u8 upiu[32] = { 0 };
+ 	const u8 *r = (const u8 *)u->ucd + UCD_RESPONSE;
+ 	bool in = pccb->dma_dir == DMA_FROM_DEVICE && pccb->datalen;
+-	u32 dw0 = UTRD_CT_UFS | (in ? UTRD_DD_IN : UTRD_DD_NONE), n = 0;
++	bool out = pccb->dma_dir == DMA_TO_DEVICE && pccb->datalen;
++	u32 dw0 = UTRD_CT_UFS | (in ? UTRD_DD_IN : out ? UTRD_DD_OUT : UTRD_DD_NONE), n = 0;
+ 	const char *why;
+ 	int ocs;
+ 
+@@ -451,14 +488,14 @@ static int zuma_ufs_exec(struct udevice *dev, struct scsi_cmd *pccb)
+ 		return -ENODEV;
+ 	if (u->broken)
+ 		return -EIO;
+-	if (pccb->dma_dir == DMA_TO_DEVICE) {
++	if (pccb->dma_dir == DMA_TO_DEVICE && !out) {
+ 		u->refused++;
+-		return -EPERM;		/* never: U-Boot does not write the phone's storage */
++		return -EPERM;
+ 	}
+ 	if (pccb->datalen > XFER_MAX || pccb->cmdlen > 16)
+ 		return -EINVAL;
+ 	upiu[0] = UPIU_COMMAND;
+-	upiu[1] = in ? UPIU_FLAG_READ : 0;
++	upiu[1] = in ? UPIU_FLAG_READ : out ? UPIU_FLAG_WRITE : 0;
+ 	upiu[2] = pccb->lun;
+ 	upiu[3] = 0;			/* the tag: slot 0 */
+ 	upiu[12] = (u8)(pccb->datalen >> 24);
+@@ -469,6 +506,9 @@ static int zuma_ufs_exec(struct udevice *dev, struct scsi_cmd *pccb)
+ 	why = refusal(upiu, dw0);
+ 	if (why) {
+ 		u->refused++;
++		if (out && wr_refused++ < 3)	/* (the loader asks to write its log into klog: refused, said thrice) */
++			printf("zuma ufs: write refused (%s): lun %u, LBA %u, %lu bytes\n", why, upiu[2],
++			       (u32)upiu[18] << 24 | (u32)upiu[19] << 16 | (u32)upiu[20] << 8 | upiu[21], pccb->datalen);
+ 		log_debug("zuma ufs: refused (%s): CDB %02x lun %u\n", why, upiu[16], upiu[2]);
+ 		return -EPERM;
+ 	}
+@@ -477,7 +517,7 @@ static int zuma_ufs_exec(struct udevice *dev, struct scsi_cmd *pccb)
+ 
+ 	memset(u->ucd, 0, UCD_SIZE);
+ 	memcpy(u->ucd, upiu, sizeof(upiu));
+-	for (u32 at = 0; at < (in ? pccb->datalen : 0); at += PRD_MAX, n++) {
++	for (u32 at = 0; at < (in || out ? pccb->datalen : 0); at += PRD_MAX, n++) {
+ 		u32 *prd = u->ucd + (UCD_PRDT + 16 * n) / 4;
+ 		u64 pa = (ulong)u->data + at;
+ 		u32 len = min_t(u32, pccb->datalen - at, PRD_MAX);
+@@ -497,6 +537,10 @@ static int zuma_ufs_exec(struct udevice *dev, struct scsi_cmd *pccb)
+ 		hwr(u, HCI_UTRL_NEXUS_TYPE, hrd(u, HCI_UTRL_NEXUS_TYPE) | 1u);
+ 	if (in)
+ 		dma_inval(u->data, pccb->datalen);
++	if (out) {
++		memcpy(u->data, pccb->pdata, pccb->datalen);
++		dma_flush(u->data, pccb->datalen);
++	}
+ 	ocs = ring(u, TIMEOUT_US);
+ 	if (ocs == -ETIMEDOUT) {
+ 		printf("zuma ufs: CDB %02x lun %u (%lu bytes) not done in %u ms: the slot cleared, no more requests\n",
+@@ -525,10 +569,105 @@ static int zuma_ufs_exec(struct udevice *dev, struct scsi_cmd *pccb)
+ 		memcpy(pccb->pdata, u->data, pccb->datalen);
+ 		pccb->trans_bytes = pccb->datalen;
+ 	}
++	if (out) {
++		pccb->trans_bytes = pccb->datalen;
++		wr_count++;
++	}
+ 	u->done++;
+ 	return 0;
+ }
+ 
++/* LUN 0's blocks LBA.. (COUNT of them, at most XFER_MAX) into BUF */
++static int read_blocks(struct udevice *dev, u32 lba, u32 count, u8 *buf)
++{
++	struct scsi_cmd c = { 0 };
++
++	c.cmd[0] = 0x28;
++	c.cmd[2] = lba >> 24;
++	c.cmd[3] = lba >> 16;
++	c.cmd[4] = lba >> 8;
++	c.cmd[5] = lba;
++	c.cmd[7] = count >> 8;
++	c.cmd[8] = count;
++	c.cmdlen = 10;
++	c.lun = DATA_LUN;
++	c.dma_dir = DMA_FROM_DEVICE;
++	c.datalen = count * BLOCK;
++	c.pdata = buf;
++	return zuma_ufs_exec(dev, &c);
++}
++
++static u64 le64(const u8 *p) { return (u64)get_unaligned_le32(p + 4) << 32 | get_unaligned_le32(p); }
++
++/*
++ * darwin's data area, from LUN 0's primary GPT: the header (signature, its own CRC32, 128-byte entries) and the entries
++ * (their CRC32), then the one entry named "darwin" with APFS's type GUID. Anything else -- none, two, a bad CRC -- and
++ * wr_ok stays false: no write goes out.
++ */
++static void find_darwin(struct udevice *dev)
++{
++	static u8 hdr[BLOCK] __aligned(ARCH_DMA_MINALIGN);
++	static u8 ents[XFER_MAX] __aligned(ARCH_DMA_MINALIGN);
++	static const u8 apfs[16] = { 0xef, 0x57, 0x34, 0x7c, 0x00, 0x00, 0xaa, 0x11,
++				     0xaa, 0x11, 0x00, 0x30, 0x65, 0x43, 0xec, 0xac };
++	static const char name[] = "darwin";
++	u32 hsize, hcrc, num, esize, ecrc, blocks, found = 0;
++	u64 elba, first = 0, last = 0;
++
++	wr_ok = false;
++	if (read_blocks(dev, 1, 1, hdr) || memcmp(hdr, "EFI PART", 8)) {
++		printf(P "darwin: no GPT read on LUN 0: no write will be taken\n");
++		return;
++	}
++	hsize = get_unaligned_le32(hdr + 12);
++	hcrc = get_unaligned_le32(hdr + 16);
++	elba = le64(hdr + 72);
++	num = get_unaligned_le32(hdr + 80);
++	esize = get_unaligned_le32(hdr + 84);
++	ecrc = get_unaligned_le32(hdr + 88);
++	if (hsize < 92 || hsize > BLOCK || esize != 128 || !num || num > 1024 || elba < 2 || elba > 0xffffffffULL) {
++		printf(P "darwin: GPT header not as expected: no write will be taken\n");
++		return;
++	}
++	put_unaligned_le32(0, hdr + 16);
++	if (crc32(0, hdr, hsize) != hcrc) {
++		printf(P "darwin: GPT header CRC wrong: no write will be taken\n");
++		return;
++	}
++	blocks = DIV_ROUND_UP(num * esize, BLOCK);
++	if (blocks * BLOCK > sizeof(ents) || read_blocks(dev, (u32)elba, blocks, ents) ||
++	    crc32(0, ents, num * esize) != ecrc) {
++		printf(P "darwin: GPT entries not read or CRC wrong: no write will be taken\n");
++		return;
++	}
++	for (u32 i = 0; i < num; i++) {
++		const u8 *e = ents + i * esize;
++		bool named = true;
++
++		for (u32 c = 0; c < sizeof(name); c++)		/* UTF-16LE, its terminator included */
++			if (e[56 + 2 * c] != (u8)name[c] || e[57 + 2 * c] != 0)
++				named = false;
++		if (!named)
++			continue;
++		found++;
++		if (memcmp(e, apfs, 16))
++			found += 100;		/* named darwin, not APFS's type: refused below */
++		first = le64(e + 32);
++		last = le64(e + 40);
++	}
++	if (found != 1 || last <= first || last - first + 1 <= DATA_FIRST || first + DATA_FIRST > 0xffffffffULL ||
++	    last > 0xffffffffULL) {
++		printf(P "darwin: %s: no write will be taken\n", found == 0 ? "no such partition" :
++		       found != 1 ? "not one APFS partition of that name" : "too small or out of WRITE(10)'s reach");
++		return;
++	}
++	wr_first = first + DATA_FIRST;
++	wr_last = last;
++	wr_ok = true;
++	printf(P "darwin: LBA %llu..%llu of LUN 0; writes taken in its data area alone, LBA %llu..%llu (%llu MB)\n",
++	       first, last, wr_first, wr_last, (wr_last - wr_first + 1) * BLOCK >> 20);
++}
++
+ static int zuma_ufs_bus_reset(struct udevice *dev)
+ {
+ 	return 0;
+@@ -852,12 +991,13 @@ static int zuma_ufs_probe(struct udevice *dev)
+ 		if (!hk_zuma_ufs_hs())
+ 			test_read(dev, "HS-G4");
+ 	}
++	find_darwin(dev);
+ 
+ 	plat->max_id = 1;
+ 	plat->max_lun = 8;
+ 	plat->max_bytes_per_req = XFER_MAX;
+-	printf(P "up from cold (UFSHCI %u.%u, list at %p), read only\n", (rd(u, UFSHC_VER) >> 8) & 0xf,
+-	       (rd(u, UFSHC_VER) >> 4) & 0xf, u->list);
++	printf(P "up from cold (UFSHCI %u.%u, list at %p), %s\n", (rd(u, UFSHC_VER) >> 8) & 0xf,
++	       (rd(u, UFSHC_VER) >> 4) & 0xf, u->list, wr_ok ? "read only but darwin's data area" : "read only");
+ 	return 0;
+ }
+ 

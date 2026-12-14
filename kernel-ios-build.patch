@@ -1,0 +1,68 @@
+From 2e27d087ca5736aef177d68a858c826401b7be54 Mon Sep 17 00:00:00 2001
+From: husky-port <husky-port@localhost>
+Date: Sat, 12 Dec 2026 09:55:01 -0500
+Subject: [PATCH] ios build on Linux: theos clang for arm64e, NO_SYSTEM=1 for a
+ flash boot
+
+- xnu-clang: XNU_CLANG_DIR picks another clang (theos's, which knows arm64e's
+  pointer-authentication builtins that Ubuntu's clang refuses in src/inject.c);
+  with it, C++ takes the SDK's libc++ headers (theos's lack __config_site).
+- mk-pan-ios.sh: the same libc++ headers for Mesa's cross build.
+- build.sh: NO_SYSTEM=1 skips the 2.5 GB system.apfs, which a boot whose root
+  is the Darwin volume on the phone's flash does not use.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tools/mesa/pan/mk-pan-ios.sh | 2 +-
+ userland/build.sh            | 3 ++-
+ xnu-deps/host/bin/xnu-clang  | 7 ++++++-
+ 3 files changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/tools/mesa/pan/mk-pan-ios.sh b/tools/mesa/pan/mk-pan-ios.sh
+index e1920a9..e9308e7 100644
+--- a/tools/mesa/pan/mk-pan-ios.sh
++++ b/tools/mesa/pan/mk-pan-ios.sh
+@@ -42,7 +42,7 @@ grep -q "subdir('air')" mesa-$VERSION/src/compiler/meson.build || patch -s -d me
+ cat > $CROSS <<INI
+ [binaries]
+ c = ['$CC', '-arch', '$ARCH', '-isysroot', '$SDK', '-miphoneos-version-min=16.0']
+-cpp = ['$CC++', '-arch', '$ARCH', '-isysroot', '$SDK', '-miphoneos-version-min=16.0', '-fuse-cxa-atexit']
++cpp = ['$CC++', '-arch', '$ARCH', '-isysroot', '$SDK', '-nostdinc++', '-isystem', '$SDK/usr/include/c++/v1', '-miphoneos-version-min=16.0', '-fuse-cxa-atexit']
+ objc = ['$CC', '-arch', '$ARCH', '-isysroot', '$SDK']
+ ar = 'llvm-ar'
+ ranlib = 'llvm-ranlib'
+diff --git a/userland/build.sh b/userland/build.sh
+index 30782c8..3f7df3b 100755
+--- a/userland/build.sh
++++ b/userland/build.sh
+@@ -919,7 +919,8 @@ if [ -n "$FLASHBOOT" ] && [ -f $CACHE/dyld_shared_cache_$ARCH ]; then
+ fi
+ 
+ # --- the system image -----------------------------------------------------------------------------
+-if [ -f $DARWIN/system.manifest ] && [ -f $CACHE/dyld_shared_cache_$ARCH ] &&
++# NO_SYSTEM=1: not made (a boot whose root is the Darwin volume on the flash does not use it)
++if [ -z "${NO_SYSTEM:-}" ] && [ -f $DARWIN/system.manifest ] && [ -f $CACHE/dyld_shared_cache_$ARCH ] &&
+ 	{ [ ! -f system.apfs ] || [ obj/stage0 -nt system.apfs ] || [ $DARWIN/system.manifest -nt system.apfs ] ||
+ 	  [ $DARWIN/cryptex -nt system.apfs ] || [ $DARWIN/cryptex-app -nt system.apfs ] || [ -n "$SYSTEM" ]; }; then
+ 	# what sysimage/select-system.py has chosen since sysimage/rootfs was extracted is not in it, and would not be
+diff --git a/xnu-deps/host/bin/xnu-clang b/xnu-deps/host/bin/xnu-clang
+index 2228801..424fceb 100755
+--- a/xnu-deps/host/bin/xnu-clang
++++ b/xnu-deps/host/bin/xnu-clang
+@@ -14,7 +14,12 @@ for a in "$@"; do
+     *) args+=("$a");;
+   esac
+ done
++# theos clang (XNU_CLANG_DIR) brings libc++ headers without __config_site: C++ takes the SDK's own instead
++if [ -n "$XNU_CLANG_DIR" ] && [ "$drv" = clang++ ]; then
++  prev=; for a in "${args[@]}"; do [ "$prev" = -isysroot ] && sdk=$a; prev=$a; done
++  [ -n "$sdk" ] && [ -d "$sdk/usr/include/c++/v1" ] && extra+=(-nostdinc++ -isystem "$sdk/usr/include/c++/v1")
++fi
+ # XNU_COMPAT_INC: Apple-private headers newer XNU releases include but no longer ship (xnu-deps/compat-12377)
+ [ -n "$XNU_COMPAT_INC" ] && extra+=(-idirafter "$XNU_COMPAT_INC")
+-exec /usr/bin/$drv -include "$HB/../../hostinc/xnu_clang_compat.h" -target arm64-apple-ios${XNU_SDK_VERSION:-16.5} --ld-path="$HB/ld64" \
++exec ${XNU_CLANG_DIR:-/usr/bin}/$drv -include "$HB/../../hostinc/xnu_clang_compat.h" -target arm64-apple-ios${XNU_SDK_VERSION:-16.5} --ld-path="$HB/ld64" \
+   -w "${extra[@]}" "${args[@]}"
+-- 
+2.43.0
+

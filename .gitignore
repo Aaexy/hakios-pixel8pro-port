@@ -1,0 +1,7 @@
+firmware/
+fw-*/
+*.dtb
+dualboot/app/out/
+*.png
+*.jpg
+*.heic

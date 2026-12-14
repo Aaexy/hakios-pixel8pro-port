@@ -1,0 +1,343 @@
+From a7ed0637abd43f97a34371655706387ac71478d9 Mon Sep 17 00:00:00 2001
+From: husky-port <husky-port@localhost>
+Date: Fri, 11 Dec 2026 19:37:10 -0500
+Subject: [PATCH] husky: start a Pixel 8 Pro (husky) device from the Pixel 8
+ (shiba) one
+
+Untested. Renames the device's own files to husky, points the build at them,
+the U-Boot tree at the Pro's 1344 x 2992 panel (memory still to be taken from
+the phone: the build stops until then), the AoC board id at 0x40202, and
+leaves the Goodix touch driver out (the Pro has an ST FTM5).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ configs/{shiba.config => husky.config}        |  8 +--
+ configs/husky_defconfig                       |  4 ++
+ configs/shiba_defconfig                       |  4 --
+ device.conf                                   | 49 +++++++++----------
+ drivers/aoc/hakios.akita_aoc.c                |  4 +-
+ mk-first-boot.sh                              | 26 +++++-----
+ .../{hakios-shiba.env => hakios-husky.env}    |  2 +-
+ ...shiba_defconfig => hakios_husky_defconfig} |  6 +--
+ .../google/{zuma-shiba.dts => zuma-husky.dts} | 25 +++++++---
+ 9 files changed, 67 insertions(+), 61 deletions(-)
+ rename configs/{shiba.config => husky.config} (93%)
+ create mode 100755 configs/husky_defconfig
+ delete mode 100755 configs/shiba_defconfig
+ rename u-boot/files/board/samsung/exynos-mobile/{hakios-shiba.env => hakios-husky.env} (96%)
+ rename u-boot/files/configs/{hakios_shiba_defconfig => hakios_husky_defconfig} (94%)
+ rename u-boot/files/dts/upstream/src/arm64/exynos/google/{zuma-shiba.dts => zuma-husky.dts} (87%)
+
+diff --git a/configs/shiba.config b/configs/husky.config
+similarity index 93%
+rename from configs/shiba.config
+rename to configs/husky.config
+index 3b32c10..072b3e0 100755
+--- a/configs/shiba.config
++++ b/configs/husky.config
+@@ -1,6 +1,6 @@
+ # HakiOS fragment: the Pixel 8 (shiba) -- what is true of this device and of no other.
+ # Every phone driver is left out until it has been made to work here; the arguments only those drivers read go too.
+-CONFIG_DEVICE="shiba"
++CONFIG_DEVICE="husky"
+ # CONFIG_HAKIOS_ADSP is not set
+ # CONFIG_HAKIOS_SPEAKER is not set
+ # CONFIG_HAKIOS_SOUND is not set
+@@ -39,8 +39,8 @@ CONFIG_HAKIOS_UFS=y
+ CONFIG_CPUS=9
+ # The keys: three pins of zuma's always-on pin controller, read only (devices/shiba/drivers/input; buttons=1 turns it on)
+ CONFIG_HAKIOS_AKITA_KEYS=y
+-# The touch screen: a Goodix Berlin-D (goodix,brl-d) on HSI0's USI2 SPI (devices/shiba/drivers/input; touchscreen=1 turns it on, U-Boot powers it)
+-CONFIG_HAKIOS_AKITA_TOUCH=y
++# The touch screen: a Goodix Berlin-D (goodix,brl-d) on HSI0's USI2 SPI (devices/shiba/drivers/input; turns it on, U-Boot powers it)
++# CONFIG_HAKIOS_AKITA_TOUCH is not set (husky: ST FTM5, not Goodix -- a new driver is needed)
+ # The battery and charger state: the MAX77759 over zuma's hsi2c@10cb0000, read only (devices/shiba/drivers/power; fuelgauge=1)
+ CONFIG_HAKIOS_AKITA_BATTERY=y
+ # The USB port as an iPhone's (step 1: enumeration and the mux interface's bulk endpoints; devices/shiba/drivers/usb; usbmux=1)
+@@ -102,4 +102,4 @@ CONFIG_HAKIOS_AKITA_AMP=y
+ # fb_beat=0 (11-15): the framebuffer hands a frame to the display driver when the GPU is done with it, not on a beat of
+ # its own -- the display driver flips at the panel's real read end, so the beat only added up to a refresh on top: the
+ # same swipes showed a fifth more frames without it, an application's own Metal layer 100 frames a second for 87.
+-CONFIG_DEFAULTS="touchscreen=1 buttons=1 fuelgauge=1 usbmux=1 thermal=1 dvfs=1 mali_keep=1 metal=1 metal_plugin=../../../redwood/lib/HakiosMetal display_flip=1 metal_all=1 root_apfs=ufs_darwin var_hfs=ufs_darwin_data pcie=5 pcie_delay=10 aoc=3 amp=2 speaker=1 amp_gain=17 aocrec=1 fb_beat=0 cpuidle=1"
++CONFIG_DEFAULTS="buttons=1 fuelgauge=1 usbmux=1 thermal=1 dvfs=1 mali_keep=1 metal=1 metal_plugin=../../../redwood/lib/HakiosMetal display_flip=1 metal_all=1 root_apfs=ufs_darwin var_hfs=ufs_darwin_data pcie=5 pcie_delay=10 aoc=3 amp=2 speaker=1 amp_gain=17 aocrec=1 fb_beat=0 cpuidle=1"
+diff --git a/configs/husky_defconfig b/configs/husky_defconfig
+new file mode 100755
+index 0000000..18dc067
+--- /dev/null
++++ b/configs/husky_defconfig
+@@ -0,0 +1,4 @@
++# HakiOS defconfig for the Pixel 8 Pro (husky): the common kernel, the zuma family's facts, and this device's own.
++#include common_defconfig
++#include zuma.config
++#include husky.config
+diff --git a/configs/shiba_defconfig b/configs/shiba_defconfig
+deleted file mode 100755
+index 4993cc6..0000000
+--- a/configs/shiba_defconfig
++++ /dev/null
+@@ -1,4 +0,0 @@
+-# HakiOS defconfig for the Pixel 8 (shiba): the common kernel, the zuma family's facts, and this device's own.
+-#include common_defconfig
+-#include zuma.config
+-#include shiba.config
+diff --git a/device.conf b/device.conf
+index 012e02e..d986673 100755
+--- a/device.conf
++++ b/device.conf
+@@ -1,29 +1,26 @@
+-# devices/shiba/device.conf: what this device repository is (docs/porting/repositories.md has every word).
+-# Ported from the Pixel 8a (akita, github.com/Martinvlba/hakios-devices-akita): the same SoC (Tensor G3, zuma). First boot on a
+-# Pixel 8, 2026-11-22: U-Boot, the loader, XNU on one core, hello (boot-info/first-boot-2026-11-22-hello.txt); the parts below
+-# have not run yet: "partial" is what works on the 8a with the same hardware or with what differs ported, "missing" is what
+-# the 8a's drivers cannot do here.
++# devices/husky/device.conf: the Google Pixel 8 Pro (husky), a port of devices/shiba (the Pixel 8), itself a port of the
++# Pixel 8a's (akita). Same SoC (Tensor G3, zuma). NOTHING HERE HAS RUN ON A PIXEL 8 PRO YET: every status is what the
++# Pixel 8 reached and what differs on husky (Google's kernel/devices/google/shusky, branch android-gs-shusky-6.1-android16).
+ 
+-device shiba
+-	title       Pixel 8
++device husky
++	title       Pixel 8 Pro
+ 	vendor      Google
+ 	soc         zuma
+-	defconfig   shiba_defconfig
+-	maintainer  3kierz
+-	status      display     partial   google-bigsurf (this phone; panel_name=bigsurf, the bootloader's choice printed by U-Boot) taken over: 3 buffers flipped by DPP0, 60 -> 120 Hz by bigsurf's own commands (2026-11-22); brightness and power commands not yet seen; shoreline's untested
+-	status      touch       works     Goodix GT9916 (Berlin-D; "BERLIN", firmware 9916R) on SPI (HSI0 USI2), powered by U-Boot (zuma touch: LDO4M 3.3 V, LDO25M), polled; fingers tracked at 240 reports a second (2026-11-22; CONFIG_HAKIOS_AKITA_TOUCH, touchscreen=1)
+-	status      buttons     works     power, volume up, volume down: pressed and released seen (2026-11-22; CONFIG_HAKIOS_AKITA_KEYS, buttons=1)
+-	status      cpu         partial   all 9 cores started (2026-11-22: the big five at once, the A510s later by design); ACPM's clocks (dvfs=1) and idle cores powered down (cpuidle=1) not yet run
+-	status      usb         partial   seen as an iPhone (usbmux, PTP): the SoC's DWC3, as on the 8a; not yet run
+-	status      storage     partial   UFS through U-Boot, Darwin from the darwin partition: as on the 8a; not yet run
+-	status      gpu         partial   Mali-G715 (arch 11.8, r1p2) woken with the phone's CSF firmware (r54p2, interface 2.8.0): a command-stream job and a compute shader ran on its cores (mali=9, 2026-11-23); Metal for iOS needs iOS running
+-	status      battery     partial   MAX77759 fuel gauge and charger on hsi2c@10cb0000, as on the 8a (the Pixel 8 adds a PCA9468 charge pump, not driven); not yet run
+-	status      audio       partial   sound from the speakers (2026-11-23): the phone's own aoc.bin authenticated and started by the GSA (Trusty, the Pixel 8's board id 0x40302), 94 services, a 440 Hz tone through audio_playback1 to both CS35L41s (aoc=3 amp=2 speaker=1 aocplay=4); iOS's sound and the microphones need iOS running
+-	status      haptic      works     CS40L26A with Cirrus's RAM firmware from the phone (rev 7.2.91, 14 waves) and the Pixel 8's tuning (boost 11 V, 2.5 A; this phone's f0/ReDC via haptic_f0=/haptic_redc=): a click and a 300 ms vibration felt (haptic=4, 2026-11-23); iOS's own feedback (haptic=5) needs iOS running
+-	status      torch       partial   LM3644 on hsi2c@10980000, the same as the 8a's; not yet run
+-	status      thermal     works     the SoC's 7 sensors through ACPM and the board's 8 thermistors in the Pixel 8's order (their warm and cool ones as Android's own zones), the Pixel 8's VIRTUAL-SKIN (36 C idle) and the overheat stop (thermal=1, 2026-11-23); DVFS's throttling not yet run
+-	status      wifi        partial   the PCIe link to the Broadcom BCM4398 (14e4:4444, rev 3) up at Gen2 x1 and its identity read (pcie=5, 2026-11-22); the chip's own steps (firmware, rings, station) are still the 8a's BCM4383's, and the 4398 reports another interconnect (type 6, no core count): not ported
+-	status      bluetooth   missing   the BCM4398's HCI on the 8a's UART and pins: the 8a's driver, not in the defaults until tried (bt=1)
+-	status      camera      missing   other sensors (boitata, dokkaebi, sandworm) than the 8a's: its driver is left out
+-	status      cellular    missing   Exynos 5300 on PCIe channel 0, as on the 8a (modem=N, off by default)
+-	status      sensors     missing   behind the AoC; GNSS is a Broadcom BCM4775 (the 8a's is Samsung's Kepler): left out
++	defconfig   husky_defconfig
++	maintainer  ?
++	status      display     missing   google-hk3 (Samsung), 1344 x 2992, not shiba's bigsurf/shoreline (1080 x 2400): the driver's size, its 3 buffers (they no longer fit below dss_log_reserved at 0xfd3f0000) and hk3's rate/brightness commands (panel-google-hk3.c) to do; the bootloader's splash at 0xfac00000 to be confirmed
++	status      touch       missing   STMicro FTM5 ("st,fts", ftm5_fw.ftb), not Goodix: a new driver; the same bus (spi_20), pins (IRQ gpn0-0, reset gpp21-2) and supplies (LDO4M 3.3 V, LDO25M), so U-Boot's `zuma touch` power-up should carry over; axes inverted (st,sensor_inverted_x/y), 1344 x 2992
++	status      buttons     partial   the same gpio keys as shiba (expected)
++	status      cpu         partial   the same 9 cores
++	status      usb         partial   the same DWC3/eUSB2 as shiba
++	status      storage     partial   UFS as shiba; the Pro's capacities (128 GB-1 TB) change the partition numbers: darwin-write.py's checks to be redone from this phone
++	status      memory      missing   12 GB (shiba: 8 GB): zuma-husky.dts's memory@ banks and carve-outs to be taken from this phone (the build stops until then)
++	status      gpu         partial   the same Mali-G715 and CSF firmware family as shiba
++	status      audio       partial   the same AoC and two CS35L41s; aoc-board-id 0x40202, "HK3" (shiba 0x40302, "SB3"): changed in hakios.akita_aoc.c
++	status      haptic      partial   zuma-shusky-haptics.dtsi is shared: the same CS40L26A, 11 V, f0 145 Hz defaults
++	status      thermal     partial   the thermistors come from zuma-shusky-thermal.dtsi (shared); the skin formula is thermal_info_config_husky.json's, not shiba's: to check
++	status      wifi        partial   the same Broadcom BCM4398 (expected): shiba's working settings (wifi_noagg=3)
++	status      bluetooth   partial   the BCM4398's, as shiba
++	status      camera      missing   other sensors again: left out
++	status      cellular    missing   Exynos 5300, as shiba
++	status      sensors     missing   behind the AoC; the Pro also has UWB (qm35 on spi_18) and a skin thermometer: ignored
+diff --git a/drivers/aoc/hakios.akita_aoc.c b/drivers/aoc/hakios.akita_aoc.c
+index 1c1bae3..510cd0a 100644
+--- a/drivers/aoc/hakios.akita_aoc.c
++++ b/drivers/aoc/hakios.akita_aoc.c
+@@ -2355,8 +2355,8 @@ aoc_boot_image(const uint8_t *f, uint64_t size)
+ 	uint32_t chip_rev = (((r10 >> 20) & 0xf) << 4) | ((r10 >> 16) & 0xf);
+ 	uint32_t top = AOC_DRAM_SIZE, sensor = top - (4u << 20), playback = sensor - 0x4000, capture = playback - 0x10000;
+ 	const uint32_t kv[][2] = {
+-		/* the board (aoc-board-id, -rev): the Pixel 8's (shiba MP: 0x40302, board config "SB3"; the 8a's is 0x40402, "AK3") */
+-		{ 0x1001, 0x40302 }, { 0x1002, 0x10000 },
++		/* husky port: the Pixel 8 Pro is 0x40202, board config "HK3" (zuma-husky-audio.dtsi). Was: the Pixel 8's (shiba MP: 0x40302, board config "SB3"; the 8a's is 0x40402, "AK3") */
++		{ 0x1001, 0x40202 }, { 0x1002, 0x10000 },
+ 		{ 0x1003, 0 },                                          /* SRAM repaired */
+ 		{ 0x1005, (uint32_t)AOC_DRAM_PHYS }, { 0x1006, AOC_DRAM_SIZE },
+ 		{ 0x1007, AOC_BINARY_DRAM_BASE + sensor }, { 0x1008, 4u << 20 },
+diff --git a/mk-first-boot.sh b/mk-first-boot.sh
+index 8b5317c..b837cb2 100755
+--- a/mk-first-boot.sh
++++ b/mk-first-boot.sh
+@@ -1,9 +1,9 @@
+ #!/bin/bash
+ # The Pixel 8's first HakiOS boot (docs/porting/index.md, step 2): one boot image for `fastboot boot`, nothing flashed.
+ #
+-#   devices/shiba/mk-first-boot.sh            -> build/shiba/hakios-shiba.img
++#   devices/husky/mk-first-boot.sh            -> build/husky/hakios-husky.img
+ #
+-# In it: HakiOS's U-Boot for shiba (devices/shiba/u-boot), and in the ramdisk the HakiOS loader with a payload of the
++# In it: HakiOS's U-Boot for husky (devices/husky/u-boot), and in the ramdisk the HakiOS loader with a payload of the
+ # kernel as built (make kernel) and the Apple-free `hello` (prebuilt/userland/hello) as user space, with this
+ # configuration's boot-arguments (configs/shiba.config: one processor, no storage).
+ #
+@@ -11,17 +11,17 @@
+ #   U-Boot's banner; "[oosexgang] hakios: the container is N bytes into the ramdisk", "payload of ...", "loader of ...";
+ #   the loader's "== XNULOADER v3 ==", "CNTFRQ=...", "platform akita"; the kernel's lines; "Hello from user space on
+ #   Darwin!"; then the phone restarts by itself (into Android). A step that is not reached is the one to look at
+-#   (devices/shiba/README.md, "First boot").
++#   (devices/husky/README.md, "First boot").
+ #
+ # Needs: make kernel (hakios-kernel; prebuilt/hakios-kernel copied there will do for this first run); an AArch64 GCC for
+ # U-Boot (uefi/u-boot/build.sh, CROSS_COMPILE=...; LLVM's linker does not link a working U-Boot); clang and lld-link for
+ # the loader; uefi/ (tools/hakios-device.py sync hakios-uefi) with pull request 2 of oosexgang/hakios-uefi (hakios load
+ # finds the container behind U-Boot): git -C uefi fetch origin pull/2/head:pr2 && git -C uefi checkout pr2. u-boot/ is made
+-# by uefi/u-boot/apply.sh; this device's files and devices/shiba/u-boot/zuma.patch are put in by this script.
++# by uefi/u-boot/apply.sh; this device's files and devices/husky/u-boot/zuma.patch are put in by this script.
+ set -e
+ here=$(cd "$(dirname "$0")" && pwd)
+ cd "$here/../.."
+-out=build/shiba
++out=build/husky
+ mkdir -p "$out"
+ 
+ [ -f hakios-kernel ] || { echo "mk-first-boot.sh: no hakios-kernel: make kernel first" >&2; exit 1; }
+@@ -65,7 +65,7 @@ args=${FIRST_ARGS-$(python3 tools/hakios-config.py args)}
+ case "$args" in *hakios_arm64e=*) ;; *) args="$args hakios_arm64e=1";; esac
+ echo "mk-first-boot.sh: kernel $(strings hakios-kernel | grep -m1 'Darwin Kernel Version' | cut -c1-90)"
+ # QUIET=1: no -v -- the kernel's log is not shown on the screen (iOS's Apple logo, then its own screens); it is still in
+-# the kernel's buffer, which devices/shiba/tools/usbmux-log.py -k reads over the cable while iOS runs
++# the kernel's buffer, which devices/husky/tools/usbmux-log.py -k reads over the cable while iOS runs
+ verbose=-v; [ -n "${QUIET:-}" ] && verbose=
+ echo "mk-first-boot.sh: arguments: ${verbose:+$verbose }$args"
+ xnuloader/mkpayload.py -o "$out/payload.bin" kernel=hakios-kernel $disks --cmdline "${verbose:+$verbose }$args"
+@@ -77,27 +77,27 @@ cp uefi/u-boot/files/cmd/hakios.c u-boot/cmd/hakios.c
+ # later of two settings is the one U-Boot keeps); OUT=name.img for the image's name
+ if [ -n "${UBOOT_ENV:-}" ]; then
+ 	printf '\n/* added by mk-first-boot.sh for this build (UBOOT_ENV) */\n%s\n' "$UBOOT_ENV" \
+-		>> u-boot/board/samsung/exynos-mobile/hakios-shiba.env
++		>> u-boot/board/samsung/exynos-mobile/hakios-husky.env
+ 	echo "mk-first-boot.sh: U-Boot environment added:"; echo "$UBOOT_ENV" | sed 's/^/  /'
+ fi
+ # the zuma pieces in the generic Exynos phone board (hakios_zuma.c built, U-Boot's load address noted): once
+ # (the board's own files back to upstream's first, so that the patch as it is now goes onto them, whatever was applied before)
+ git -C u-boot checkout -q -- board/samsung/exynos-mobile/exynos-mobile.c board/samsung/exynos-mobile/Makefile \
+ 	board/samsung/exynos-mobile/Kconfig
+-git -C u-boot apply "$here/u-boot/zuma.patch" || { echo "mk-first-boot.sh: devices/shiba/u-boot/zuma.patch does not apply" >&2; exit 1; }
++git -C u-boot apply "$here/u-boot/zuma.patch" || { echo "mk-first-boot.sh: devices/husky/u-boot/zuma.patch does not apply" >&2; exit 1; }
+ grep -q hk_load_base u-boot/cmd/hakios.c ||
+ 	{ echo "mk-first-boot.sh: uefi/ has no hakios load for a container behind U-Boot (oosexgang/hakios-uefi pull request 2)" >&2; exit 1; }
+-uefi/u-boot/build.sh shiba
++uefi/u-boot/build.sh husky
+ 
+ # mkubootimg.py wants the phone's own tree there (a Pixel's image does not carry it: the bootloader hands over its own);
+ # pull-boot-info.sh leaves it in boot-info/ (kept out of git: it carries the phone's identifiers)
+ if [ ! -f "$here/prebuilt/device-tree.dtb" ]; then
+-	[ -f "$here/boot-info/fdt.dtb" ] || { echo "mk-first-boot.sh: no boot-info/fdt.dtb: run devices/shiba/pull-boot-info.sh first" >&2; exit 1; }
++	[ -f "$here/boot-info/fdt.dtb" ] || { echo "mk-first-boot.sh: no boot-info/fdt.dtb: run devices/husky/pull-boot-info.sh first" >&2; exit 1; }
+ 	cp "$here/boot-info/fdt.dtb" "$here/prebuilt/device-tree.dtb"
+ fi
+-python3 tools/mkubootimg.py -d shiba -p "$out/payload.bin" -o "$out/${OUT:-hakios-shiba.img}"
++python3 tools/mkubootimg.py -d husky -p "$out/payload.bin" -o "$out/${OUT:-hakios-husky.img}"
+ echo
+-echo "mk-first-boot.sh: $out/${OUT:-hakios-shiba.img}. On a machine where fastboot reaches the phone (Windows' platform-tools):"
++echo "mk-first-boot.sh: $out/${OUT:-hakios-husky.img}. On a machine where fastboot reaches the phone (Windows' platform-tools):"
+ echo "  adb reboot bootloader"
+-echo "  fastboot boot $out/${OUT:-hakios-shiba.img}"
++echo "  fastboot boot $out/${OUT:-hakios-husky.img}"
+ echo "Nothing is flashed: a restart gives the phone back to Android."
+diff --git a/u-boot/files/board/samsung/exynos-mobile/hakios-shiba.env b/u-boot/files/board/samsung/exynos-mobile/hakios-husky.env
+similarity index 96%
+rename from u-boot/files/board/samsung/exynos-mobile/hakios-shiba.env
+rename to u-boot/files/board/samsung/exynos-mobile/hakios-husky.env
+index 9497b49..9a50e92 100644
+--- a/u-boot/files/board/samsung/exynos-mobile/hakios-shiba.env
++++ b/u-boot/files/board/samsung/exynos-mobile/hakios-husky.env
+@@ -1,5 +1,5 @@
+ /*
+- * HakiOS's U-Boot on the Pixel 8 (shiba). Upstream U-Boot's generic Exynos phone board (board/samsung/exynos-mobile),
++ * HakiOS's U-Boot on the Pixel 8 Pro (husky; ported from the Pixel 8 file, not yet run on a husky). Upstream U-Boot's generic Exynos phone board (board/samsung/exynos-mobile),
+  * HakiOS's hakios command (cmd/hakios.c) and the zuma pieces of devices/shiba (hakios_zuma.c, zuma.patch). No keys, no
+  * USB and no storage in U-Boot on zuma yet: nothing to choose with, so it boots straight through. The loader and its
+  * payload come from the HKUB container the boot image carries behind U-Boot (hakios load); the screen is the output.
+diff --git a/u-boot/files/configs/hakios_shiba_defconfig b/u-boot/files/configs/hakios_husky_defconfig
+similarity index 94%
+rename from u-boot/files/configs/hakios_shiba_defconfig
+rename to u-boot/files/configs/hakios_husky_defconfig
+index 8a90779..fca1919 100644
+--- a/u-boot/files/configs/hakios_shiba_defconfig
++++ b/u-boot/files/configs/hakios_husky_defconfig
+@@ -1,4 +1,4 @@
+-# HakiOS's U-Boot for the Pixel 8 (shiba, Google Tensor G3 "zuma"): started by Google's bootloader from RAM
++# HakiOS's U-Boot for the Pixel 8 Pro (husky, Google Tensor G3 "zuma"): started by Google's bootloader from RAM
+ # (fastboot boot), never flashed. U-Boot's generic Exynos phone board (board/samsung/exynos-mobile), which takes over
+ # from a vendor bootloader the way Linux does, with what zuma has in U-Boot today: the CPU, the RAM, the timer, PSCI and
+ # the framebuffer the bootloader left running, plus HakiOS's zuma pieces (HAKIOS_ZUMA: the watchdogs, the console in
+@@ -17,14 +17,14 @@ CONFIG_TARGET_EXYNOS_MOBILE=y
+ CONFIG_HAKIOS_ZUMA=y
+ # four banks of 2 GiB (zuma-shiba.dts, from the phone's memory@... nodes); U-Boot runs in the highest (zuma.patch)
+ CONFIG_NR_DRAM_BANKS=4
+-CONFIG_DEFAULT_DEVICE_TREE="exynos/google/zuma-shiba"
++CONFIG_DEFAULT_DEVICE_TREE="exynos/google/zuma-husky"
+ CONFIG_OF_UPSTREAM=y
+ CONFIG_SYS_BOOTM_LEN=0x2000000
+ CONFIG_SYS_LOAD_ADDR=0x80000000
+ # the device tree and the ramdisk Google's bootloader handed over (cmd/hakios.c reads /chosen linux,initrd-*)
+ CONFIG_SAVE_PREV_BL_FDT_ADDR=y
+ CONFIG_SAVE_PREV_BL_INITRAMFS_START_ADDR=y
+-CONFIG_ENV_SOURCE_FILE="hakios-shiba"
++CONFIG_ENV_SOURCE_FILE="hakios-husky"
+ CONFIG_SYS_PBSIZE=1024
+ # CONFIG_DISPLAY_CPUINFO is not set
+ # exynos-mobile's misc_init_r() wants an eMMC (the boot partition for capsules, a fastboot buffer): this phone has UFS,
+diff --git a/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-shiba.dts b/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts
+similarity index 87%
+rename from u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-shiba.dts
+rename to u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts
+index c1bd547..a13cc35 100644
+--- a/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-shiba.dts
++++ b/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts
+@@ -1,6 +1,11 @@
+ // SPDX-License-Identifier: GPL-2.0
+ /*
+- * The Pixel 8 (shiba, Google Tensor G3 "zuma") for HakiOS's U-Boot.
++ * The Pixel 8 Pro (husky, Google Tensor G3 "zuma") for HakiOS's U-Boot -- ported from the Pixel 8 (shiba) file.
++ *
++ * HUSKY PORT, NOT YET CHECKED ON A PHONE: the panel is google-hk3, 1344 x 2992 (zuma-husky-display.dtsi, zuma-husky-touch.dtsi
++ * goog,display-resolution); the Pixel 8 Pro has 12 GB of RAM, not 8, so the memory@ banks and the /reserved-memory regions
++ * below are the Pixel 8's and MUST be replaced by this phone's own (pull-boot-info.sh -> boot-info/fdt.dtb). Until then
++ * the build stops on purpose (HUSKY_MEMORY_CHECKED).
+  *
+  * Google's bootloader starts U-Boot from RAM (fastboot boot), as it would start Linux; U-Boot starts the HakiOS
+  * loader from the boot image's ramdisk (cmd/hakios.c). U-Boot has no driver for any of zuma's blocks (no clocks,
+@@ -19,10 +24,14 @@
+ 
+ /dts-v1/;
+ 
++#ifndef HUSKY_MEMORY_CHECKED
++#error "zuma-husky.dts: memory@ and /reserved-memory are still the Pixel 8's (8 GB); take the Pixel 8 Pro's (12 GB) from boot-info/fdt.dtb, then define HUSKY_MEMORY_CHECKED"
++#endif
++
+ / {
+-	model = "Google Pixel 8";
++	model = "Google Pixel 8 Pro";
+ 	/* the loader knows the phone by "google,zuma" here (xnuloader/loader.c, firmware_tree_is()) */
+-	compatible = "google,shiba", "google,zuma";
++	compatible = "google,husky", "google,zuma";
+ 	chassis-type = "handset";
+ 	#address-cells = <2>;
+ 	#size-cells = <2>;
+@@ -43,10 +52,10 @@
+ 		 */
+ 		framebuffer0: framebuffer@fac00000 {
+ 			compatible = "simple-framebuffer";
+-			reg = <0x0 0xfac00000 0x0 (1080 * 2400 * 4)>;
+-			width = <1080>;
+-			height = <2400>;
+-			stride = <(1080 * 4)>;
++			reg = <0x0 0xfac00000 0x0 (1344 * 2992 * 4)>;
++			width = <1344>;
++			height = <2992>;
++			stride = <(1344 * 4)>;
+ 			format = "a8r8g8b8";
+ 		};
+ 	};
+@@ -95,7 +104,7 @@
+ 
+ 		/* the bootloader's splash framebuffer (above): kept from U-Boot's allocations */
+ 		splash@fac00000 {
+-			reg = <0x0 0xfac00000 0x0 (1080 * 2400 * 4)>;
++			reg = <0x0 0xfac00000 0x0 (1344 * 2992 * 4)>;
+ 			no-map;
+ 		};
+ 
+-- 
+2.45.1.windows.1
+

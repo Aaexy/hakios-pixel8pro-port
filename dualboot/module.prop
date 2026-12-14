@@ -1,0 +1,6 @@
+id=hakios-ios
+name=Démarrer iOS (HakiOS)
+version=0.1
+versionCode=1
+author=hakios
+description=Bouton « Action » : vérifie que l'autre slot contient HakiOS et le même bootloader qu'Android, puis redémarre une seule fois sous iOS. Le redémarrage suivant revient à Android.

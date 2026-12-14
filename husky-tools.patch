@@ -1,0 +1,1420 @@
+From 3c36407e0a96124883153c542c6cb22e6307adb2 Mon Sep 17 00:00:00 2001
+From: husky-port <husky-port@localhost>
+Date: Fri, 11 Dec 2026 19:56:02 -0500
+Subject: [PATCH] tools: the Pixel 8 Pro's paths, names and install facts
+
+The repository is devices/husky: every path in the scripts, the drivers' notes
+and the U-Boot files says so; the work directory is ${HAKIOS_HOME:-$HOME/husky}.
+shiba_install.py and shiba-usb.sh become husky_install.py and husky-usb.sh.
+The Pixel 8's storage facts (LUN 0's size, userdata's entry and first block)
+are not this phone's: they are left unset, and carve.py and darwin-write.py
+stop until they are read from this phone (backup.py, which only reads, runs).
+mk-first-boot.sh stops when another zuma device is checked out beside it
+(the same drivers, declared twice). The display status is partial.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .gitignore                                    |  2 +-
+ configs/husky.config                          | 38 ++++++------
+ device.conf                                   |  5 +-
+ drivers/aoc/conf                              |  2 +-
+ drivers/aoc/hakios.akita_aoc.c                |  6 +-
+ drivers/audio/conf                            |  2 +-
+ drivers/bluetooth/conf                        |  2 +-
+ drivers/camera/conf                           |  2 +-
+ drivers/camera/hakios.akita_camera.c          |  8 +--
+ drivers/camera/hakios.akita_torch.c           |  2 +-
+ drivers/display/conf                          |  2 +-
+ drivers/display/hakios.akita_display.c        |  2 +-
+ drivers/gnss/conf                             |  2 +-
+ drivers/gpu/conf                              |  2 +-
+ drivers/haptic/conf                           |  2 +-
+ drivers/haptic/hakios.akita_haptic.c          |  2 +-
+ drivers/input/conf                            |  2 +-
+ drivers/input/hakios.akita_touch.c            |  2 +-
+ drivers/modem/conf                            |  2 +-
+ drivers/modem/hakios.akita_modem.c            |  4 +-
+ drivers/modem/hakios.akita_pcie0.c            |  2 +-
+ drivers/power/conf                            |  2 +-
+ drivers/power/hakios.akita_mct.c              |  2 +-
+ drivers/trusty/conf                           |  2 +-
+ drivers/trusty/hakios.akita_trusty.c          |  2 +-
+ drivers/usb/conf                              |  2 +-
+ drivers/usb/hakios.akita_usbmux.c             | 10 ++--
+ drivers/usb/hakios.akita_usbmux_iokit.cpp     |  2 +-
+ drivers/wifi/conf                             |  2 +-
+ mk-first-boot.sh                              | 10 +++-
+ pull-boot-info.py                             | 10 ++--
+ pull-boot-info.sh                             |  2 +-
+ pull-firmware.sh                              |  2 +-
+ pull-log.sh                                   |  4 +-
+ soc.args                                      |  2 +-
+ soc/zuma-addrs.py                             |  6 +-
+ soc/zuma.addrs                                |  2 +-
+ tests/install-tools-test.py                   |  2 +-
+ tests/mk-screen-probe.sh                      |  4 +-
+ tests/power-probe.S                           |  4 +-
+ tests/screen-probe.S                          |  4 +-
+ tools/backup.py                               |  6 +-
+ tools/bootrun.sh                              | 22 +++----
+ tools/carve.py                                | 11 ++--
+ tools/darwin-write.py                         | 13 ++--
+ tools/{shiba-usb.sh => husky-usb.sh}          | 50 ++++++++--------
+ tools/husky_install.py                        | 60 +++++++++++++++++++
+ tools/maps-flicker-test.sh                    | 20 +++----
+ tools/rec-analyze.py                          |  2 +-
+ tools/shiba_install.py                        | 49 ---------------
+ tools/usbmux-log.py                           |  2 +-
+ tools/wcallers.py                             |  2 +-
+ tools/wdis.py                                 |  2 +-
+ tools/wgrep.py                                |  2 +-
+ tools/wsites.py                               |  2 +-
+ u-boot/boot-image                             |  2 +-
+ .../samsung/exynos-mobile/hakios-husky.env    |  6 +-
+ .../board/samsung/exynos-mobile/hakios_zuma.c |  2 +-
+ u-boot/files/configs/hakios_husky_defconfig   |  2 +-
+ .../src/arm64/exynos/google/zuma-husky.dts    |  4 +-
+ 60 files changed, 225 insertions(+), 203 deletions(-)
+ rename tools/{shiba-usb.sh => husky-usb.sh} (69%)
+ create mode 100644 tools/husky_install.py
+ delete mode 100644 tools/shiba_install.py
+
+diff --git a/.gitignore b/.gitignore
+index be174b8..1309fda 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,4 +1,4 @@
+-# What devices/shiba/pull-boot-info.sh pulls from the phone stays out: its properties, device tree and memory map carry
++# What devices/husky/pull-boot-info.sh pulls from the phone stays out: its properties, device tree and memory map carry
+ # the phone's own identifiers (serial, SoC id). The first-boot logs read back from pstore are kept.
+ boot-info/*
+ !boot-info/first-boot-*.txt
+diff --git a/configs/husky.config b/configs/husky.config
+index b0ce380..781e0f7 100755
+--- a/configs/husky.config
++++ b/configs/husky.config
+@@ -37,53 +37,53 @@ CONFIG_HAKIOS_UFS=y
+ # the ninth is the Cortex-X3 (BIG).
+ # CONFIG_UFS is not set
+ CONFIG_CPUS=9
+-# The keys: three pins of zuma's always-on pin controller, read only (devices/shiba/drivers/input; buttons=1 turns it on)
++# The keys: three pins of zuma's always-on pin controller, read only (devices/husky/drivers/input; buttons=1 turns it on)
+ CONFIG_HAKIOS_AKITA_KEYS=y
+-# The touch screen: a Goodix Berlin-D (goodix,brl-d) on HSI0's USI2 SPI (devices/shiba/drivers/input; turns it on, U-Boot powers it)
++# The touch screen: a Goodix Berlin-D (goodix,brl-d) on HSI0's USI2 SPI (devices/husky/drivers/input; turns it on, U-Boot powers it)
+ CONFIG_HAKIOS_AKITA_TOUCH=y
+-# The battery and charger state: the MAX77759 over zuma's hsi2c@10cb0000, read only (devices/shiba/drivers/power; fuelgauge=1)
++# The battery and charger state: the MAX77759 over zuma's hsi2c@10cb0000, read only (devices/husky/drivers/power; fuelgauge=1)
+ CONFIG_HAKIOS_AKITA_BATTERY=y
+-# The USB port as an iPhone's (step 1: enumeration and the mux interface's bulk endpoints; devices/shiba/drivers/usb; usbmux=1)
++# The USB port as an iPhone's (step 1: enumeration and the mux interface's bulk endpoints; devices/husky/drivers/usb; usbmux=1)
+ CONFIG_HAKIOS_AKITA_USB=y
+-# ACPM, the power firmware, as a client (devices/shiba/drivers/power): the thermal sensors now, DVFS later
++# ACPM, the power firmware, as a client (devices/husky/drivers/power): the thermal sensors now, DVFS later
+ CONFIG_HAKIOS_AKITA_ACPM=y
+ # The SoC's temperatures through ACPM, and the power-off stop (thermal=1; THERMAL, the Qualcomm one, stays out)
+ CONFIG_HAKIOS_AKITA_THERMAL=y
+-# The CPU clusters' clocks through ACPM, a governor and a thermal cap (devices/shiba/drivers/power; dvfs=1)
++# The CPU clusters' clocks through ACPM, a governor and a thermal cap (devices/husky/drivers/power; dvfs=1)
+ CONFIG_HAKIOS_AKITA_DVFS=y
+-# zuma's multi-core timer: the wake of idle cores powered down (cpuidle=1, off by default; devices/shiba/drivers/power)
++# zuma's multi-core timer: the wake of idle cores powered down (cpuidle=1, off by default; devices/husky/drivers/power)
+ CONFIG_HAKIOS_AKITA_MCT=y
+-# The time of day from the PMIC's real-time clock (devices/shiba/drivers/power), when epoch= does not give it
++# The time of day from the PMIC's real-time clock (devices/husky/drivers/power), when epoch= does not give it
+ CONFIG_HAKIOS_AKITA_RTC=y
+-# Shut Down and Restart from iOS: power off and reset through PSCI (devices/shiba/drivers/power)
++# Shut Down and Restart from iOS: power off and reset through PSCI (devices/husky/drivers/power)
+ CONFIG_HAKIOS_AKITA_POWER=y
+-# The GPU, a Mali-G715, woken step by step up to its firmware running (devices/shiba/drivers/gpu; mali=N)
++# The GPU, a Mali-G715, woken step by step up to its firmware running (devices/husky/drivers/gpu; mali=N)
+ CONFIG_HAKIOS_AKITA_MALI=y
+-# The display pipeline: DECON0, DPP0 and the DPU's SysMMU read into the log (devices/shiba/drivers/display; display_probe=1)
++# The display pipeline: DECON0, DPP0 and the DPU's SysMMU read into the log (devices/husky/drivers/display; display_probe=1)
+ CONFIG_HAKIOS_AKITA_DISPLAY=y
+-# Wi-Fi: the Broadcom BCM4398 on PCIe channel 1, its link brought up step by step and its identity read (devices/shiba/drivers/wifi;
++# Wi-Fi: the Broadcom BCM4398 on PCIe channel 1, its link brought up step by step and its identity read (devices/husky/drivers/wifi;
+ # pcie=N). The chip's own steps (wifi=N) are still the Pixel 8a's BCM4383's: they refuse to run without wifi_4398=1
+ CONFIG_HAKIOS_AKITA_WIFI=y
+-# The modem: the Exynos 5300 on PCIe channel 0, started step by step (devices/shiba/drivers/modem; modem=N, off unless asked)
++# The modem: the Exynos 5300 on PCIe channel 0, started step by step (devices/husky/drivers/modem; modem=N, off unless asked)
+ CONFIG_HAKIOS_AKITA_MODEM=y
+-# The flashlight: the LM3644 on zuma's hsi2c@10980000, for Control Center's button (devices/shiba/drivers/camera; torch=3)
++# The flashlight: the LM3644 on zuma's hsi2c@10980000, for Control Center's button (devices/husky/drivers/camera; torch=3)
+ CONFIG_HAKIOS_AKITA_TORCH=y
+ # The cameras: the driver is the Pixel 8a's (other sensors, buses and rails): left out until written for the Pixel 8
+ # CONFIG_HAKIOS_AKITA_CAMERA is not set
+ # The GNSS receiver: the driver is the Pixel 8a's Samsung Kepler (started by the modem); the Pixel 8 has a Broadcom BCM4775 on spi@111E0000
+ # CONFIG_HAKIOS_AKITA_GNSS is not set
+-# The vibration motor: the CS40L26A on zuma's hsi2c@10C80000 (devices/shiba/drivers/haptic; haptic=1, a look so far)
++# The vibration motor: the CS40L26A on zuma's hsi2c@10C80000 (devices/husky/drivers/haptic; haptic=1, a look so far)
+ CONFIG_HAKIOS_AKITA_HAPTIC=y
+-# The AoC (audio, sensors): Google's always-on DSP, started through the GSA's mailbox (devices/shiba/drivers/aoc; aoc=1, a look)
++# The AoC (audio, sensors): Google's always-on DSP, started through the GSA's mailbox (devices/husky/drivers/aoc; aoc=1, a look)
+ CONFIG_HAKIOS_AKITA_AOC=y
+-# Bluetooth: the BCM4398's HCI on zuma's serial@155D0000, the same UART and pins as the 8a's BCM4383 (devices/shiba/drivers/bluetooth;
++# Bluetooth: the BCM4398's HCI on zuma's serial@155D0000, the same UART and pins as the 8a's BCM4383 (devices/husky/drivers/bluetooth;
+ # bt=1, a look; not in CONFIG_DEFAULTS until it has been seen to work on a Pixel 8)
+ CONFIG_HAKIOS_AKITA_BT=y
+ # ... and the chip-independent half iOS's bluetoothd talks to (drivers/bluetooth: BT_HOST)
+ CONFIG_HAKIOS_BT_HOST=y
+-# A client of Trusty, the secure-world OS: the GSA's AoC service is behind it (devices/shiba/drivers/trusty; trusty=1, a look)
++# A client of Trusty, the secure-world OS: the GSA's AoC service is behind it (devices/husky/drivers/trusty; trusty=1, a look)
+ CONFIG_HAKIOS_AKITA_TRUSTY=y
+-# The speaker amplifiers: two CS35L41s on zuma's spi@111C0000, fed by the AoC's TDM_0 (devices/shiba/drivers/audio; amp=1, a look)
++# The speaker amplifiers: two CS35L41s on zuma's spi@111C0000, fed by the AoC's TDM_0 (devices/husky/drivers/audio; amp=1, a look)
+ CONFIG_HAKIOS_AKITA_AMP=y
+ # What worked on the Pixel 8a, built into the kernel (the shiba port starts from it, less what differs: no wifi=8, no bt=2;
+ # the haptic motor's calibration is haptic_f0= and haptic_redc=, this phone's own) (the tester, 11-12: stable things on by default, what is not done
+diff --git a/device.conf b/device.conf
+index 62deca8..22f2192 100755
+--- a/device.conf
++++ b/device.conf
+@@ -8,13 +8,14 @@ device husky
+ 	soc         zuma
+ 	defconfig   husky_defconfig
+ 	maintainer  ?
+-	status      display     missing   google-hk3 (Samsung), 1344 x 2992, not shiba's bigsurf/shoreline (1080 x 2400): the driver's size, its 3 buffers (they no longer fit below dss_log_reserved at 0xfd3f0000) and hk3's rate/brightness commands (panel-google-hk3.c) to do; the bootloader's splash at 0xfac00000 to be confirmed
++	status      display     partial   google-hk3 (Samsung), 1344 x 2992 (or 1008 x 2244), not shiba's 1080 x 2400: the driver reads the size the bootloader left, its buffers at display_slots_at (0xeb000000, reserved in zuma-husky.dts), hk3's brightness levels and refresh-rate commands; not yet run
+ 	status      touch       partial   STMicro FTM5 ("st,fts"): a driver written (hakios.akita_touch.c, touch_chip=fts: reset, chip id 36 40, scanning on, the event FIFO polled), not yet run; the same bus (spi_20), pins (IRQ gpn0-0, reset gpp21-2) and supplies (LDO4M 3.3 V, LDO25M) as shiba, so U-Boot's `zuma touch` should carry over; 1344 x 2992; mirrored axes possible (touch_flip=3)
+ 	status      buttons     partial   the same gpio keys as shiba (expected)
+ 	status      cpu         partial   the same 9 cores
+ 	status      usb         partial   the same DWC3/eUSB2 as shiba
+ 	status      storage     partial   UFS as shiba; the Pro's capacities (128 GB-1 TB) change the partition numbers: darwin-write.py's checks to be redone from this phone
+-	status      memory      missing   12 GB (shiba: 8 GB): zuma-husky.dts's memory@ banks and carve-outs to be taken from this phone (the build stops until then)
++# memory (not one of tools/hakios-device.py's areas): 12 GB (shiba: 8 GB): zuma-husky.dts's memory@ banks and carve-outs to
++# be taken from this phone (the U-Boot build stops until then: HUSKY_MEMORY_CHECKED)
+ 	status      gpu         partial   the same Mali-G715 and CSF firmware family as shiba
+ 	status      audio       partial   the same AoC and two CS35L41s; aoc-board-id 0x40202, "HK3" (shiba 0x40302, "SB3"): changed in hakios.akita_aoc.c
+ 	status      haptic      partial   zuma-shusky-haptics.dtsi is shared: the same CS40L26A, 11 V, f0 145 Hz defaults
+diff --git a/drivers/aoc/conf b/drivers/aoc/conf
+index 28c16ca..251d22b 100644
+--- a/drivers/aoc/conf
++++ b/drivers/aoc/conf
+@@ -1,4 +1,4 @@
+-# devices/shiba/drivers/aoc/conf: the Pixel 8's AoC, Google's always-on DSP subsystem (docs/drivers-config.md,
++# devices/husky/drivers/aoc/conf: the Pixel 8's AoC, Google's always-on DSP subsystem (docs/drivers-config.md,
+ # docs/porting/drivers.md): audio and the sensors are behind it.
+ 
+ driver AKITA_AOC
+diff --git a/drivers/aoc/hakios.akita_aoc.c b/drivers/aoc/hakios.akita_aoc.c
+index 510cd0a..076f917 100644
+--- a/drivers/aoc/hakios.akita_aoc.c
++++ b/drivers/aoc/hakios.akita_aoc.c
+@@ -26,12 +26,12 @@
+  *           superbin after it (0xaabbccdd; image_size = the IPC block's offset) --, the body copied to the carveout's
+  *           start, the header into a page of ours, GSA_MB_CMD_LOAD_AOC_FW_IMG (90: header lo/hi, body lo/hi), the
+  *           firmware's parameters written at the IPC block (aoc_pass_fw_information: AOC_PARAMETER_MAGIC, the board,
+- *           the carveout, the heaps at its top, the chip), GSA_AOC_START through Trusty (devices/shiba/drivers/trusty,
++ *           the carveout, the heaps at its top, the chip), GSA_AOC_START through Trusty (devices/husky/drivers/trusty,
+  *           akita_trusty_aoc_cmd), and the IPC block's magic (0xA0C00A0C) awaited.
+  *
+  * Starting the AoC is the GSA's: the image's load and authentication through the mailbox (90), but GSA_AOC_START,
+  * GET_STATE and the unload through Trusty (gsa_tz.c: a TIPC channel to the secure world's "hwmgr" service) --
+- * devices/shiba/drivers/trusty (11-11: it works; the AoC said INACTIVE).
++ * devices/husky/drivers/trusty (11-11: it works; the AoC said INACTIVE).
+  *
+  * Found 11-11 (aoc=1): the AoC is ON when this kernel starts (aoc_req 1, state 1: left so by Android's boot or the
+  * bootloader); the GSA answers (GET_CHIP_ID: error 1, invalid arguments -- the ROM's form wants a buffer).
+@@ -1196,7 +1196,7 @@ aoc_sound_thread(__unused void *parameter, __unused wait_result_t result)
+  * (359), the mic mask (SET_PARAMETER 233 block 139 ABLOCK_INPUT_PDM_MIC), AP_INPUT_START (208: the built-in mics),
+  * SET_AP_MIC_INDEX (319: raw) and MIC_RECORD_AP_START_DATA (293) on audio_input_control; the samples come up
+  * audio_capture0's ring. Each second's level of each mic goes in the log; with rec_sound=N rec_sound_mic=1 they go into
+- * the recording too (mic 0 left, mic 1 right), fetched over USB (usbmux port 8: devices/shiba/tools/usbmux-sound.py).
++ * the recording too (mic 0 left, mic 1 right), fetched over USB (usbmux port 8: devices/husky/tools/usbmux-sound.py).
+  * With aocplay=S it records while the tone plays: the speakers heard by the phone itself (11-12, the tester: "test for
+  * distortion").
+  */
+diff --git a/drivers/audio/conf b/drivers/audio/conf
+index 3c5c335..e714629 100644
+--- a/drivers/audio/conf
++++ b/drivers/audio/conf
+@@ -1,4 +1,4 @@
+-# devices/shiba/drivers/audio/conf: the Pixel 8's speaker amplifiers (docs/drivers-config.md, docs/porting/drivers.md):
++# devices/husky/drivers/audio/conf: the Pixel 8's speaker amplifiers (docs/drivers-config.md, docs/porting/drivers.md):
+ # two Cirrus Logic CS35L41s on SPI, fed by the AoC's TDM_0 port.
+ 
+ driver AKITA_AMP
+diff --git a/drivers/bluetooth/conf b/drivers/bluetooth/conf
+index 337e94e..1605e63 100644
+--- a/drivers/bluetooth/conf
++++ b/drivers/bluetooth/conf
+@@ -1,4 +1,4 @@
+-# devices/shiba/drivers/bluetooth/conf: the Pixel 8's Bluetooth (docs/drivers-config.md, docs/porting/drivers.md).
++# devices/husky/drivers/bluetooth/conf: the Pixel 8's Bluetooth (docs/drivers-config.md, docs/porting/drivers.md).
+ 
+ driver AKITA_BT
+ 	file    bsd/dev/hakios.akita_bt.c
+diff --git a/drivers/camera/conf b/drivers/camera/conf
+index d6696cf..43fb3d7 100644
+--- a/drivers/camera/conf
++++ b/drivers/camera/conf
+@@ -1,4 +1,4 @@
+-# devices/shiba/drivers/camera/conf: the Pixel 8's camera side (docs/drivers-config.md, docs/porting/drivers.md).
++# devices/husky/drivers/camera/conf: the Pixel 8's camera side (docs/drivers-config.md, docs/porting/drivers.md).
+ 
+ driver AKITA_TORCH
+ 	file    bsd/dev/hakios.akita_torch.c
+diff --git a/drivers/camera/hakios.akita_camera.c b/drivers/camera/hakios.akita_camera.c
+index e5f9d98..3f0e5c5 100644
+--- a/drivers/camera/hakios.akita_camera.c
++++ b/drivers/camera/hakios.akita_camera.c
+@@ -3,9 +3,9 @@
+  * (zuma-shiba-camera.dtsi) has sensor-boitata (main, mclk4), sensor-dokkaebi (front, mclk2) and sensor-sandworm
+  * (ultra-wide, mclk1), with the laser AF of zuma-shiba-ldaf.dtsi; CONFIG_HAKIOS_AKITA_CAMERA is left out of shiba.config.
+  *
+- * The Pixel 8a's cameras, from the start (11-12; devices/shiba TODO 39). Android drives them from its camera HAL through
++ * The Pixel 8a's cameras, from the start (11-12; devices/husky TODO 39). Android drives them from its camera HAL through
+  * LWIS (Google's register-access framework: the sensors' sequences are in the closed HAL, not in Linux), so what is
+- * known comes from the device tree (devices/shiba/boot-info/fdt.dtb):
++ * known comes from the device tree (devices/husky/boot-info/fdt.dtb):
+  *
+  *   sensor-oksoko     the main camera: 0x1a on hsi2c_1 (0x10880000, USI1 of PERIC0, pins gpp2-0/1); 16-bit registers,
+  *                     8-bit values; power: S2MPG15 LDO12 (1.8 V, "L12S_CAMIO"), the camera PMIC's ldo5 ldo4 ldo1 ldo3,
+@@ -29,7 +29,7 @@
+  *              the camera I/O rail (S2MPG15 LDO12, 1.8 V) on, the front camera's bus (hsi2c_2) up and its EEPROM (0x50)
+  *              read -- no LDO of the PMIC turned on
+  *   camera=4   ... and the front camera's sensor (IMX712) set to the mode Android's camera uses for it (imx712_init[]:
+- *              its writes as LWIS made them, traced on the phone's Android 11-17 -- i2c events, devices/shiba notes) and
++ *              its writes as LWIS made them, traced on the phone's Android 11-17 -- i2c events, devices/husky notes) and
+  *              streamed for 2 s: its frame counter (0x0005) read every 100 ms says whether frames come out
+  *   camera=5   ... and the ISP front end (isp-fe): its power domain (pd-ispfe) -- on already when the kernel starts
+  *              (configuration/status 0x1), and then left as it is; if it is off, turned on as Google's cal-if does it
+@@ -886,7 +886,7 @@ imx712_stream_test(const struct sensor *c)
+ 
+ /*
+  * camera=7: one capture from the front camera into memory, the way Android's camera does it (traced 11-17 on the
+- * phone's Android, devices/shiba notes): the MIPI PHY and CSIS link 6 and the front end set up as Android did before
++ * phone's Android, devices/husky notes): the MIPI PHY and CSIS link 6 and the front end set up as Android did before
+  * stream-on (ispfe_front_setup[], its writes in order with its pauses), then what Android's PDMA writes each frame for
+  * the front camera -- WDMA channel 0 (fe+0x20500: +0x140 enable, +0x150 format 4 = RAW10, +0x154 stride 0x14c0 = 4208
+  * px, +0x1c0 the frame's address, +0x110 a small second buffer) and the 0x37 block (size 0x0c001070 = 3072 x 4208, crop,
+diff --git a/drivers/camera/hakios.akita_torch.c b/drivers/camera/hakios.akita_torch.c
+index 8de31ea..7475aef 100644
+--- a/drivers/camera/hakios.akita_torch.c
++++ b/drivers/camera/hakios.akita_torch.c
+@@ -1,6 +1,6 @@
+ /*
+  * The Pixel 8's flashlight: a TI LM3644 (dual flash LED driver) at 0x63 on zuma's hsi2c@10980000 -- HSI2C14, USI14 of
+- * PERIC0 -- as Android's device tree has it (devices/shiba/boot-info/fdt.dtb: flash@0, "flash-lm3644", a LWIS I2C device
++ * PERIC0 -- as Android's device tree has it (devices/husky/boot-info/fdt.dtb: flash@0, "flash-lm3644", a LWIS I2C device
+  * of the camera HAL; i2c-bus <&hsi2c_14>, i2c-addr 0x63, enable-gpios gpp8-2 active high and gpp24-0 active low).
+  *
+  * Android drives the flash from its camera HAL through LWIS, so nothing in Linux sets the bus up for us before the camera
+diff --git a/drivers/display/conf b/drivers/display/conf
+index f75e7ce..ced4836 100644
+--- a/drivers/display/conf
++++ b/drivers/display/conf
+@@ -1,4 +1,4 @@
+-# devices/shiba/drivers/display/conf: the Pixel 8's display pipeline (docs/drivers-config.md, docs/porting/drivers.md).
++# devices/husky/drivers/display/conf: the Pixel 8's display pipeline (docs/drivers-config.md, docs/porting/drivers.md).
+ 
+ driver AKITA_DISPLAY
+ 	file    bsd/dev/hakios.akita_display.c
+diff --git a/drivers/display/hakios.akita_display.c b/drivers/display/hakios.akita_display.c
+index 6502987..c2098c8 100644
+--- a/drivers/display/hakios.akita_display.c
++++ b/drivers/display/hakios.akita_display.c
+@@ -8,7 +8,7 @@
+  * read here first, nothing written: DECON0's main, window and window-control blocks, DPP0's DMA (RDMA) and DPP (scaler)
+  * blocks, and the SysMMU in front of DPUF0 (whether the DMA's addresses are physical or translated).
+  *
+- * Addresses: Android's device tree for akita, the Pixel 8a (the same zuma blocks on the Pixel 8; devices/shiba/boot-info/fdt.dtb: drmdecon@19470000, drmdpp@19900000,
++ * Addresses: Android's device tree for akita, the Pixel 8a (the same zuma blocks on the Pixel 8; devices/husky/boot-info/fdt.dtb: drmdecon@19470000, drmdpp@19900000,
+  * sysmmu@19840000); register names: Google's display driver for zuma (kernel/google-modules/display, samsung/cal_9865:
+  * regs-decon.h, regs-dpp.h). Not every block need be readable from here (secure, or clocked apart): see below.
+  */
+diff --git a/drivers/gnss/conf b/drivers/gnss/conf
+index 6e7336e..c3b67fd 100644
+--- a/drivers/gnss/conf
++++ b/drivers/gnss/conf
+@@ -1,4 +1,4 @@
+-# devices/shiba/drivers/gnss/conf: the Pixel 8's GNSS receiver (docs/drivers-config.md, docs/porting/drivers.md).
++# devices/husky/drivers/gnss/conf: the Pixel 8's GNSS receiver (docs/drivers-config.md, docs/porting/drivers.md).
+ 
+ driver AKITA_GNSS
+ 	file    bsd/dev/hakios.akita_gnss.c
+diff --git a/drivers/gpu/conf b/drivers/gpu/conf
+index 6838525..54464d7 100644
+--- a/drivers/gpu/conf
++++ b/drivers/gpu/conf
+@@ -1,4 +1,4 @@
+-# devices/shiba/drivers/gpu/conf: the Pixel 8's GPU (docs/drivers-config.md, docs/porting/drivers.md).
++# devices/husky/drivers/gpu/conf: the Pixel 8's GPU (docs/drivers-config.md, docs/porting/drivers.md).
+ 
+ driver AKITA_MALI
+ 	file    bsd/dev/hakios.akita_mali.c
+diff --git a/drivers/haptic/conf b/drivers/haptic/conf
+index 7990d2f..b8f6d8f 100644
+--- a/drivers/haptic/conf
++++ b/drivers/haptic/conf
+@@ -1,4 +1,4 @@
+-# devices/shiba/drivers/haptic/conf: the Pixel 8's vibration motor (docs/drivers-config.md, docs/porting/drivers.md).
++# devices/husky/drivers/haptic/conf: the Pixel 8's vibration motor (docs/drivers-config.md, docs/porting/drivers.md).
+ 
+ driver AKITA_HAPTIC
+ 	file    bsd/dev/hakios.akita_haptic.c
+diff --git a/drivers/haptic/hakios.akita_haptic.c b/drivers/haptic/hakios.akita_haptic.c
+index 815303e..b253210 100644
+--- a/drivers/haptic/hakios.akita_haptic.c
++++ b/drivers/haptic/hakios.akita_haptic.c
+@@ -1,6 +1,6 @@
+ /*
+  * The Pixel 8's vibration motor: a Cirrus Logic CS40L26A (a boosted haptic amplifier with a HALO DSP) at 0x43 on zuma's
+- * hsi2c@10C80000 -- USI0 of PERIC1 -- driving a linear resonant actuator (Android's device tree, devices/shiba/boot-info/
++ * hsi2c@10C80000 -- USI0 of PERIC1 -- driving a linear resonant actuator (Android's device tree, devices/husky/boot-info/
+  * fdt.dtb: cs40l26a@43, reset-gpios gph2-3 active low, the interrupt on gpa6-3). The Pixel 8 (shiba) has the same chip
+  * on the same bus and pins (zuma-shusky-haptics.dtsi); what differs from the Pixel 8a is its motor: f0-default 0x244000
+  * (145 Hz, the 8a's 0x2a8000 is 170 Hz), redc-default 0x68000, and the boost at 11 V (the 8a's 10 V), 2.5 A peak.
+diff --git a/drivers/input/conf b/drivers/input/conf
+index 663eac4..9cf1307 100644
+--- a/drivers/input/conf
++++ b/drivers/input/conf
+@@ -1,4 +1,4 @@
+-# devices/shiba/drivers/input/conf: the Pixel 8's own input drivers (docs/drivers-config.md, docs/porting/drivers.md).
++# devices/husky/drivers/input/conf: the Pixel 8's own input drivers (docs/drivers-config.md, docs/porting/drivers.md).
+ 
+ driver AKITA_KEYS
+ 	file    bsd/dev/hakios.akita_keys.c
+diff --git a/drivers/input/hakios.akita_touch.c b/drivers/input/hakios.akita_touch.c
+index bafc611..669c5d6 100644
+--- a/drivers/input/hakios.akita_touch.c
++++ b/drivers/input/hakios.akita_touch.c
+@@ -5,7 +5,7 @@
+  * boot-arg touchscreen=1.
+  *
+  * Who does what:
+- *   U-Boot (devices/shiba/u-boot, $hakios_touch, run at every start): the chip's two supplies through Google's power
++ *   U-Boot (devices/husky/u-boot, $hakios_touch, run at every start): the chip's two supplies through Google's power
+  *       firmware (S2MPG14 LDO4M, AVDD, set to 3.3 V on the Pixel 8 -- 3.0 V on the 8a; LDO25M, DVDD, 1.8 V: `acpm`), the reset pin low and then high around
+  *       it (gpp21-2). It has the ACPM client; the kernel has none.
+  *   this driver: the SPI controller's clock (CMU_HSI0: USI2's mux to the 24.576 MHz crystal, divider 1, its gates held
+diff --git a/drivers/modem/conf b/drivers/modem/conf
+index 32b558d..95e671d 100644
+--- a/drivers/modem/conf
++++ b/drivers/modem/conf
+@@ -1,4 +1,4 @@
+-# devices/shiba/drivers/modem/conf: the Pixel 8's cellular modem (docs/drivers-config.md, docs/porting/drivers.md).
++# devices/husky/drivers/modem/conf: the Pixel 8's cellular modem (docs/drivers-config.md, docs/porting/drivers.md).
+ 
+ driver AKITA_MODEM
+ 	file    bsd/dev/hakios.akita_modem.c
+diff --git a/drivers/modem/hakios.akita_modem.c b/drivers/modem/hakios.akita_modem.c
+index 999ed1a..719d1c5 100644
+--- a/drivers/modem/hakios.akita_modem.c
++++ b/drivers/modem/hakios.akita_modem.c
+@@ -1396,7 +1396,7 @@ sit_request(unsigned id, const uint8_t *parameters, uint32_t len)
+  * THE MODEM MEASURED GSM ALONE and registered nowhere, where Android's goes GSM, UMTS, LTE within eight seconds of the
+  * PIN -- its trace has the exchange right after the PIN, and once at the start for the stack without a card (the
+  * default manifest). The manifests and which network takes which are fw/carrierconfig.pack of the image
+- * (devices/shiba/tools/mkcarrierpack.py, out of Android's /vendor/firmware/carrierconfig).
++ * (devices/husky/tools/mkcarrierpack.py, out of Android's /vendor/firmware/carrierconfig).
+  */
+ static const uint8_t *carrier_pack;
+ static uint64_t carrier_pack_size;
+@@ -1810,7 +1810,7 @@ raw_serve(void)
+ }
+ 
+ /*
+- * The GNSS receiver (Samsung Kepler, devices/shiba/drivers/gnss) is started by the modem: the phone puts its firmware
++ * The GNSS receiver (Samsung Kepler, devices/husky/drivers/gnss) is started by the modem: the phone puts its firmware
+  * in the modem's shared memory (the GNSS_FW region) and asks the modem, on channel 240 (Android's /dev/gnss_boot), to
+  * power the chip and load it. What gnssd was seen to send (11-20; each answered on the same channel by { command, its
+  * length, ... }) and, on Android, done again by hand with the same result (tools-ext/kepler):
+diff --git a/drivers/modem/hakios.akita_pcie0.c b/drivers/modem/hakios.akita_pcie0.c
+index 43e6ee5..d1fb3b5 100644
+--- a/drivers/modem/hakios.akita_pcie0.c
++++ b/drivers/modem/hakios.akita_pcie0.c
+@@ -1,6 +1,6 @@
+ /*
+  * The PCIe link to the Pixel 8's modem: zuma's PCIe channel 0 (the same Samsung-wrapped DesignWare root complex as
+- * channel 1, the Wi-Fi chip's -- devices/shiba/drivers/wifi/hakios.akita_pcie.c -- at 0x12100000 in HSI1: two lanes,
++ * channel 1, the Wi-Fi chip's -- devices/husky/drivers/wifi/hakios.akita_pcie.c -- at 0x12100000 in HSI1: two lanes,
+  * Gen3) with the Exynos 5300 (144d:a5a5) on its far end. hakios.akita_modem.c asks for the link: up at Gen1 on one
+  * lane for the modem's ROM, down, up again at Gen3 on two lanes for its loader and firmware -- what Android does.
+  *
+diff --git a/drivers/power/conf b/drivers/power/conf
+index a50e8ef..de0620d 100644
+--- a/drivers/power/conf
++++ b/drivers/power/conf
+@@ -1,4 +1,4 @@
+-# devices/shiba/drivers/power/conf: the Pixel 8's own power drivers (docs/drivers-config.md, docs/porting/drivers.md).
++# devices/husky/drivers/power/conf: the Pixel 8's own power drivers (docs/drivers-config.md, docs/porting/drivers.md).
+ 
+ driver AKITA_BATTERY
+ 	file    bsd/dev/hakios.akita_battery.c
+diff --git a/drivers/power/hakios.akita_mct.c b/drivers/power/hakios.akita_mct.c
+index 0d7eff2..7e4347f 100644
+--- a/drivers/power/hakios.akita_mct.c
++++ b/drivers/power/hakios.akita_mct.c
+@@ -1,6 +1,6 @@
+ /*
+  * The Pixel 8's MCT -- zuma's multi-core timer v3 (mct-v3@100D0000, Google's drivers/clocksource/exynos_mct_v3.c) --
+- * as the wake of idle cores that power down (boot-arg cpuidle=1, osfmk/arm64/psci_smp.c; devices/shiba TODO 27).
++ * as the wake of idle cores that power down (boot-arg cpuidle=1, osfmk/arm64/psci_smp.c; devices/husky TODO 27).
+  *
+  * Such a core (the device tree's idle state "c2", PSCI power state 0x10000) loses its own timer meanwhile
+  * (local-timer-stop): Android wakes it with this one, which keeps running. The MCT has a free-running counter (FRC)
+diff --git a/drivers/trusty/conf b/drivers/trusty/conf
+index 38fa1e0..af9bb5f 100644
+--- a/drivers/trusty/conf
++++ b/drivers/trusty/conf
+@@ -1,4 +1,4 @@
+-# devices/shiba/drivers/trusty/conf: a client of Trusty, the Pixel 8's secure-world OS (docs/drivers-config.md,
++# devices/husky/drivers/trusty/conf: a client of Trusty, the Pixel 8's secure-world OS (docs/drivers-config.md,
+ # docs/porting/drivers.md): the GSA's AoC service (starting the AoC: audio, sensors) is reached through it.
+ 
+ driver AKITA_TRUSTY
+diff --git a/drivers/trusty/hakios.akita_trusty.c b/drivers/trusty/hakios.akita_trusty.c
+index a14ef88..2f8c5d9 100644
+--- a/drivers/trusty/hakios.akita_trusty.c
++++ b/drivers/trusty/hakios.akita_trusty.c
+@@ -648,7 +648,7 @@ trusty_bringup(void)
+ }
+ 
+ /*
+- * For the AoC's driver (devices/shiba/drivers/aoc): GSA_AOC_* command CMD (0 GET_STATE, 1 START, 4 SHUTDOWN, 5
++ * For the AoC's driver (devices/husky/drivers/aoc): GSA_AOC_* command CMD (0 GET_STATE, 1 START, 4 SHUTDOWN, 5
+  * RELEASE_RESET, 6 RESET) through the GSA's hwmgr service. 0 and *STATE the AoC's state after; < 0 when Trusty is not
+  * reachable, > 0 the GSA's error.
+  */
+diff --git a/drivers/usb/conf b/drivers/usb/conf
+index c9f7191..c74ed23 100644
+--- a/drivers/usb/conf
++++ b/drivers/usb/conf
+@@ -1,4 +1,4 @@
+-# devices/shiba/drivers/usb/conf: the Pixel 8's USB port as a device (docs/drivers-config.md, docs/porting/drivers.md).
++# devices/husky/drivers/usb/conf: the Pixel 8's USB port as a device (docs/drivers-config.md, docs/porting/drivers.md).
+ 
+ driver AKITA_USB
+ 	file    bsd/dev/hakios.akita_usb.c
+diff --git a/drivers/usb/hakios.akita_usbmux.c b/drivers/usb/hakios.akita_usbmux.c
+index 25fa12d..ed7c2b7 100644
+--- a/drivers/usb/hakios.akita_usbmux.c
++++ b/drivers/usb/hakios.akita_usbmux.c
+@@ -16,14 +16,14 @@
+  * Port 1 is the kernel's own: no socket behind it, the console log instead (osfmk/arm64/loader_return.c's, what the
+  * loader gets back from a run: printf, IOLog, and what processes write to /dev/console, a job's StandardErrorPath
+  * among them), from its first character still kept on and then as it grows, for as long as the host keeps it. The log of a run while it runs, with nothing but the USB cable; on the host:
+- * devices/shiba/tools/usbmux-log.py (through usbmuxd's socket).
++ * devices/husky/tools/usbmux-log.py (through usbmuxd's socket).
+  *
+  * Ports 2 and 3 restart the phone, as `adb reboot bootloader` and `adb reboot` would: the data volume synced first,
+  * then the reboot command Google's bootloader reads at its start (PMU + 0x810, Android's pixel-reboot: 0xfc the
+  * bootloader, 0 a normal start; written through the PMU's secure-register SMC, as upstream Linux writes Tensor's PMU),
+  * then a warm PSCI SYSTEM_RESET2 (a cold SYSTEM_RESET, which port 4 asks for, came back up normally: the command was
+  * not kept), the loader leaving EL2 out of the way: the SMC goes to the firmware. From the host:
+- * devices/shiba/tools/usbmux-reboot.py [bootloader].
++ * devices/husky/tools/usbmux-reboot.py [bootloader].
+  */
+ #include <kern/clock.h>
+ #include <kern/locks.h>
+@@ -193,7 +193,7 @@ klog_thread(void *parameter, __unused wait_result_t result)
+ /*
+  * Port 6: a picture of what the panel shows -- what the display's DMA reads, as hakios.akita_display.c finds it -- as a
+  * binary PPM (P6, RGB), a comment line first with the DMA's base, stride and size; then the connection is closed.
+- * devices/shiba/tools/usbmux-shot.py on the host.
++ * devices/husky/tools/usbmux-shot.py on the host.
+  */
+ extern int akita_display_snapshot(const uint8_t **pixels, uint64_t *phys, uint32_t *width, uint32_t *height, uint32_t *row_bytes);
+ 
+@@ -315,7 +315,7 @@ done:
+ /*
+  * Port 7 (11-10): the screen recording (boot-arg rec=N, MiniIOMobileFramebuffer.cpp) as it lies -- its header
+  * ("RWREC003": width, height, frames, the oldest, when it began) and the frames -- the recording paused while it goes;
+- * then the connection is closed. devices/shiba/tools/usbmux-rec.py on the host, tools/recording.py makes the video.
++ * then the connection is closed. devices/husky/tools/usbmux-rec.py on the host, tools/recording.py makes the video.
+  */
+ extern uint64_t loader_recording[3];            /* { physical address, bytes, kernel address }: loader_return.c */
+ extern volatile uint32_t hakios_rec_paused;
+@@ -359,7 +359,7 @@ rec_thread(void *parameter, __unused wait_result_t result)
+ /*
+  * Port 8 (11-12): the sound recording (boot-arg rec_sound=N, drivers/audio/hakios.audio.c; with rec_sound_mic=1 what the
+  * phone's own microphones heard, hakios.akita_aoc.c aocmic=S) as it lies -- "RWSND001", then the blocks -- then the
+- * connection is closed. devices/shiba/tools/usbmux-sound.py on the host; tools/sound.py makes the WAV.
++ * connection is closed. devices/husky/tools/usbmux-sound.py on the host; tools/sound.py makes the WAV.
+  */
+ extern uint64_t loader_sound[3];                /* { physical address, bytes, kernel address }: hakios.audio.c */
+ 
+diff --git a/drivers/usb/hakios.akita_usbmux_iokit.cpp b/drivers/usb/hakios.akita_usbmux_iokit.cpp
+index cd5170b..de38c66 100644
+--- a/drivers/usb/hakios.akita_usbmux_iokit.cpp
++++ b/drivers/usb/hakios.akita_usbmux_iokit.cpp
+@@ -48,7 +48,7 @@ publish(IOService * platform, bool active)
+ 		OSSafeReleaseNULL(made);
+ 		return NULL;
+ 	}
+-	made->setProperty("HakiosUSBMux", "devices/shiba/drivers/usb");
++	made->setProperty("HakiosUSBMux", "devices/husky/drivers/usb");
+ 	made->setProperty("USBDeviceFunction", "AppleUSBMux");
+ 	made->setProperty("IsActive", active);
+ 	if (!made->attach(platform)) {
+diff --git a/drivers/wifi/conf b/drivers/wifi/conf
+index 25a3734..bf90b2e 100644
+--- a/drivers/wifi/conf
++++ b/drivers/wifi/conf
+@@ -1,4 +1,4 @@
+-# devices/shiba/drivers/wifi/conf: the Pixel 8's Wi-Fi (docs/drivers-config.md, docs/porting/drivers.md).
++# devices/husky/drivers/wifi/conf: the Pixel 8's Wi-Fi (docs/drivers-config.md, docs/porting/drivers.md).
+ 
+ driver AKITA_WIFI
+ 	file    bsd/dev/hakios.akita_pcie.c
+diff --git a/mk-first-boot.sh b/mk-first-boot.sh
+index b837cb2..f0260ea 100755
+--- a/mk-first-boot.sh
++++ b/mk-first-boot.sh
+@@ -5,7 +5,7 @@
+ #
+ # In it: HakiOS's U-Boot for husky (devices/husky/u-boot), and in the ramdisk the HakiOS loader with a payload of the
+ # kernel as built (make kernel) and the Apple-free `hello` (prebuilt/userland/hello) as user space, with this
+-# configuration's boot-arguments (configs/shiba.config: one processor, no storage).
++# configuration's boot-arguments (configs/husky.config: one processor, no storage).
+ #
+ # What to expect on the phone, in order, all on the screen (there is no USB or log partition under U-Boot on zuma yet):
+ #   U-Boot's banner; "[oosexgang] hakios: the container is N bytes into the ramdisk", "payload of ...", "loader of ...";
+@@ -23,6 +23,14 @@ here=$(cd "$(dirname "$0")" && pwd)
+ cd "$here/../.."
+ out=build/husky
+ mkdir -p "$out"
++# one zuma device checked out at a time: devices/shiba and devices/husky declare the same drivers (hakios.akita_*), and
++# tools/hakios-config.py refuses a driver declared twice
++for other in devices/*/device.conf; do
++	case "$other" in devices/husky/*) continue;; esac
++	if grep -qE '^[[:space:]]+soc[[:space:]]+zuma' "$other"; then
++		echo "mk-first-boot.sh: $(dirname "$other") is checked out too (zuma, the same drivers): move it out of devices/ for a husky build" >&2; exit 1
++	fi
++done
+ 
+ [ -f hakios-kernel ] || { echo "mk-first-boot.sh: no hakios-kernel: make kernel first" >&2; exit 1; }
+ [ -f xnuloader/identity.h ] || PLACEHOLDER=1 xnuloader/mkidentity.sh
+diff --git a/pull-boot-info.py b/pull-boot-info.py
+index 3edaf2c..adb71c9 100755
+--- a/pull-boot-info.py
++++ b/pull-boot-info.py
+@@ -1,10 +1,10 @@
+ #!/usr/bin/env python3
+-"""Read out what devices/shiba/pull-boot-info.sh pulled: the boot image's kind, and where the splash screen is.
++"""Read out what devices/husky/pull-boot-info.sh pulled: the boot image's kind, and where the splash screen is.
+ 
+-usage: devices/shiba/pull-boot-info.py devices/shiba/boot-info
++usage: devices/husky/pull-boot-info.py devices/husky/boot-info
+ 
+-What it says goes into devices/shiba/u-boot/boot-image (header version, a compressed kernel or not) and
+-devices/shiba/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-shiba.dts (the framebuffer). It prints; it
++What it says goes into devices/husky/u-boot/boot-image (header version, a compressed kernel or not) and
++devices/husky/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts (the framebuffer). It prints; it
+ changes nothing.
+ """
+ import os
+@@ -82,7 +82,7 @@ def main():
+         out += [f'  {h[:200]}' for h in hits[:40]] or ['  (none)']
+         addrs = sorted(set(re.findall(r'0x(?:f[0-9a-f]{7}|[89a-e][0-9a-f]{7})\b', ' '.join(hits).lower())))
+         if addrs:
+-            out.append(f'  addresses in them (a framebuffer candidate for zuma-shiba.dts): {", ".join(addrs)}')
++            out.append(f'  addresses in them (a framebuffer candidate for zuma-husky.dts): {", ".join(addrs)}')
+     if os.path.isfile(p('iomem.txt')):
+         ram = [l.strip() for l in open(p('iomem.txt'), errors='replace') if 'System RAM' in l and not l.startswith(' ')]
+         out.append('System RAM (/proc/iomem): ' + ('; '.join(ram) if ram else '(addresses hidden: read as root)'))
+diff --git a/pull-boot-info.sh b/pull-boot-info.sh
+index e7b2062..637dc05 100755
+--- a/pull-boot-info.sh
++++ b/pull-boot-info.sh
+@@ -4,7 +4,7 @@
+ # docs/windows.md; not WSL2, which has no USB), with the phone in Android, USB debugging on, and root answering
+ # `su -c` (Magisk, KernelSU) for the parts marked (root).
+ #
+-# It only reads. Into devices/shiba/boot-info/:
++# It only reads. Into devices/husky/boot-info/:
+ #   props.txt            getprop: the bootloader's version, the slot, the boot image's patch level
+ #   fdt.dtb              /sys/firmware/fdt again (the tree soc/zuma-addrs.py and u-boot/ were made from)
+ #   bldrlog.txt          the bootloader's log of this boot (/proc/bldrlog, (root)): where it put the splash screen
+diff --git a/pull-firmware.sh b/pull-firmware.sh
+index c3326a0..e55c2ba 100755
+--- a/pull-firmware.sh
++++ b/pull-firmware.sh
+@@ -1,5 +1,5 @@
+ #!/bin/bash
+-# devices/shiba/pull-firmware.sh (make firmware DEVICE=shiba): the Pixel 8's firmware off its own Android, into the
++# devices/husky/pull-firmware.sh (make firmware DEVICE=husky): the Pixel 8's firmware off its own Android, into the
+ # folders userland/build.sh packs into the image's fw/ -- never into git (the vendor's files: tools/provenance-check.py).
+ #
+ #   ../fw-gpu      mali_csffw-*.bin                    the Mali-G715's CSF firmware (drivers/gpu: fw/mali_csffw-r54p2.bin)
+diff --git a/pull-log.sh b/pull-log.sh
+index ab45497..c442450 100755
+--- a/pull-log.sh
++++ b/pull-log.sh
+@@ -1,11 +1,11 @@
+ #!/bin/bash
+-# devices/shiba/pull-log.sh: after a HakiOS run, back in Android (root), the run's log off the phone.
++# devices/husky/pull-log.sh: after a HakiOS run, back in Android (root), the run's log off the phone.
+ #
+ # HakiOS's U-Boot appends its console -- U-Boot, the loader, and the kernel's log the loader shows at the end -- to
+ # Google's bootloader's own log buffer (bldr_log_reserved@fd800000, hakios_zuma.c, $hakios_bldrlog), which survives the
+ # restart: the next bootloader reports it, and Android shows it as /sys/fs/pstore/console-ramoops-0.
+ #
+-#   devices/shiba/pull-log.sh              -> boot-info/run-YYYYmmdd-HHMMSS.txt, and the HakiOS part on the screen
++#   devices/husky/pull-log.sh              -> boot-info/run-YYYYmmdd-HHMMSS.txt, and the HakiOS part on the screen
+ #
+ # Needs root (Magisk) and adb (Windows' adb.exe works from WSL).
+ set -e -o pipefail
+diff --git a/soc.args b/soc.args
+index 49b51f4..a91bb47 100755
+--- a/soc.args
++++ b/soc.args
+@@ -1,3 +1,3 @@
+-# devices/shiba/soc.args: the soc_* boot-arguments the kernel reads (tools/soc-args.py); the run scripts add them to the command line.
++# devices/husky/soc.args: the soc_* boot-arguments the kernel reads (tools/soc-args.py); the run scripts add them to the command line.
+ # None: the Pixel 8's SoC is Google Tensor G3 (zuma), and those arguments are the Qualcomm modem's and IPA's.
+ # zuma's own block addresses are notes for drivers still to be written: soc/zuma.addrs (made by soc/zuma-addrs.py).
+diff --git a/soc/zuma-addrs.py b/soc/zuma-addrs.py
+index fbb84fc..cc57fff 100755
+--- a/soc/zuma-addrs.py
++++ b/soc/zuma-addrs.py
+@@ -1,12 +1,12 @@
+ #!/usr/bin/env python3
+ """Print the zuma (Google Tensor G3) block addresses of the Pixel 8 (shiba), from its own device tree.
+ 
+-usage: devices/shiba/soc/zuma-addrs.py DEVICE-TREE.dtb [> devices/shiba/soc/zuma.addrs]
++usage: devices/husky/soc/zuma-addrs.py DEVICE-TREE.dtb [> devices/husky/soc/zuma.addrs]
+ 
+ NOTES, NOT BOOT-ARGUMENTS. No driver of the kernel reads any of these names: the common repository's
+ drivers are Qualcomm's (tools/soc-args.py prints the soc_* they do read). These are the addresses a zuma
+ driver of this device's own will need, read out of the phone's tree so that the head of such a driver can
+-say where its numbers came from. Do not put them in devices/shiba/soc.args: the run scripts add that file
++say where its numbers came from. Do not put them in devices/husky/soc.args: the run scripts add that file
+ to the kernel's command line, which has room for 607 characters (tools/soc-only-changes.sh).
+ 
+ Every address is read with the #address-cells of the node's parent, so a tree with 1 or 2 address cells
+@@ -112,7 +112,7 @@ def main():
+         sys.exit(__doc__)
+     nodes = nodes_of(open(sys.argv[1], 'rb').read())
+     found = 0
+-    print(f'# zuma block addresses, by devices/shiba/soc/zuma-addrs.py from {sys.argv[1]}: notes, not boot-arguments')
++    print(f'# zuma block addresses, by devices/husky/soc/zuma-addrs.py from {sys.argv[1]}: notes, not boot-arguments')
+     for name, (how, key), what in BLOCKS:
+         if how == 'compatible':
+             path = by_compatible(nodes, key)
+diff --git a/soc/zuma.addrs b/soc/zuma.addrs
+index 2a5c2e6..bcf6f62 100644
+--- a/soc/zuma.addrs
++++ b/soc/zuma.addrs
+@@ -1,4 +1,4 @@
+-# zuma block addresses, by devices/shiba/soc/zuma-addrs.py from device-tree.dtb: notes, not boot-arguments
++# zuma block addresses, by devices/husky/soc/zuma-addrs.py from device-tree.dtb: notes, not boot-arguments
+ zuma_chipid=0x10000000	# chip id: /chipid@10000000
+ zuma_gsa=0x16490000	# GSA (security processor) mailbox: /gsa-ns
+ zuma_pinctrl=0x10840000	# first of the 13 pin controllers: /pinctrl@10840000
+diff --git a/tests/install-tools-test.py b/tests/install-tools-test.py
+index e89f1fb..d4d8f6b 100755
+--- a/tests/install-tools-test.py
++++ b/tests/install-tools-test.py
+@@ -1,7 +1,7 @@
+ #!/usr/bin/env python3
+ """The Pixel 8's install tools tried on the computer, with no phone (INSTALL-PLAN.md, phase 2).
+ 
+-usage: devices/shiba/tests/install-tools-test.py GPT-SDA-HEAD.BIN [GIB]
++usage: devices/husky/tests/install-tools-test.py GPT-SDA-HEAD.BIN [GIB]
+ 
+ GPT-SDA-HEAD.BIN: LUN 0's first 8 blocks as read from the phone (backup.py's gpt-sda-head.bin, or
+ `dd if=/dev/block/sda bs=4096 count=8` under Android). It is the phone's own and stays out of git; nothing of it is
+diff --git a/tests/mk-screen-probe.sh b/tests/mk-screen-probe.sh
+index 88bad87..1f45d2e 100755
+--- a/tests/mk-screen-probe.sh
++++ b/tests/mk-screen-probe.sh
+@@ -1,6 +1,6 @@
+ #!/bin/bash
+-# Build devices/shiba/tests/screen-probe.S into build/shiba/screen-probe.img, a boot image for `fastboot boot` made the
+-# way the phone's own is (devices/shiba/u-boot/boot-image): header version 4, the kernel LZ4-framed, no ramdisk.
++# Build devices/husky/tests/screen-probe.S into build/shiba/screen-probe.img, a boot image for `fastboot boot` made the
++# way the phone's own is (devices/husky/u-boot/boot-image): header version 4, the kernel LZ4-framed, no ramdisk.
+ set -e
+ here=$(cd "$(dirname "$0")" && pwd)
+ cd "$here/../../.."
+diff --git a/tests/power-probe.S b/tests/power-probe.S
+index d74ce2b..6382d04 100644
+--- a/tests/power-probe.S
++++ b/tests/power-probe.S
+@@ -1,5 +1,5 @@
+ /*
+- * devices/shiba/tests/power-probe.S: does Google's bootloader run what `fastboot boot` gives it at all? A bare arm64
++ * devices/husky/tests/power-probe.S: does Google's bootloader run what `fastboot boot` gives it at all? A bare arm64
+  * Image whose one act is a PSCI call by SMC: SYSTEM_OFF (-DPROBE_OFF, the default) or nothing but a loop (-DPROBE_HANG).
+  *
+  *   OFF:  the phone switches off and stays off            -> it ran (start it again with the power key)
+@@ -7,7 +7,7 @@
+  *   HANG: the phone stays away (no USB) for minutes         -> it runs, and nothing resets it
+  *         it is back in fastboot after a few seconds        -> something resets it: a watchdog the bootloader left on
+  *
+- * Build: devices/shiba/tests/mk-screen-probe.sh (it makes these too).
++ * Build: devices/husky/tests/mk-screen-probe.sh (it makes these too).
+  */
+ 	.text
+ 	.globl _start
+diff --git a/tests/screen-probe.S b/tests/screen-probe.S
+index 69c0b16..48957b3 100644
+--- a/tests/screen-probe.S
++++ b/tests/screen-probe.S
+@@ -1,5 +1,5 @@
+ /*
+- * devices/shiba/tests/screen-probe.S: the first thing to run on the Pixel 8 when HakiOS's U-Boot does not get as far
++ * devices/husky/tests/screen-probe.S: the first thing to run on the Pixel 8 when HakiOS's U-Boot does not get as far
+  * as its banner. A bare arm64 Image (Linux's header, as Google's bootloader wants) that says on the screen alone what
+  * it found, and then stays: no reset, no return.
+  *
+@@ -15,7 +15,7 @@
+  * Writes nothing but the framebuffer's memory and that one display register. MMU and caches are off at entry (the
+  * arm64 boot protocol), so the writes reach RAM, which the display reads.
+  *
+- * Build: devices/shiba/tests/mk-screen-probe.sh
++ * Build: devices/husky/tests/mk-screen-probe.sh
+  */
+ #define FB      0xfac00000
+ #define WIDTH   1080
+diff --git a/tools/backup.py b/tools/backup.py
+index 9821c19..59e1ac4 100755
+--- a/tools/backup.py
++++ b/tools/backup.py
+@@ -1,7 +1,7 @@
+ #!/usr/bin/env python3
+ """The Pixel 8's backup before anything is written to it (INSTALL-PLAN.md, phase 0): READ ONLY.
+ 
+-usage: devices/shiba/tools/backup.py OUTDIR [--yes] [--only NAME,NAME] [--with-bootchain]
++usage: devices/husky/tools/backup.py OUTDIR [--yes] [--only NAME,NAME] [--with-bootchain]
+ 
+ The kernel tree's tools/backup-partitions.py with the Pixel 8's partition names (its own are the POCO's Qualcomm ones).
+ Everything else is that tool's: it only reads from the phone (ls, blockdev, dd if=, sha256sum, as root over adb), each
+@@ -25,7 +25,7 @@ Needs root on the phone (`adb shell su -c id`).
+ """
+ import sys
+ 
+-import shiba_install
++import husky_install
+ 
+ BOOT = [p + s for p in ('boot', 'init_boot', 'vendor_boot', 'vendor_kernel_boot', 'dtbo', 'vbmeta', 'vbmeta_system',
+                         'vbmeta_vendor', 'pvmfw') for s in ('_a', '_b')] + ['misc', 'frp', 'devinfo', 'pinfo', 'blenv']
+@@ -41,7 +41,7 @@ def main(argv=None):
+     if not argv or argv[0] in ('-h', '--help'):
+         print(__doc__)
+         return 0 if argv else 2
+-    tool = shiba_install.upstream('backup-partitions')
++    tool = husky_install.upstream('backup-partitions')
+     tool.BOOT, tool.IDENTITY, tool.BOOTCHAIN = BOOT, IDENTITY, BOOTCHAIN
+     return tool.main(argv)
+ 
+diff --git a/tools/bootrun.sh b/tools/bootrun.sh
+index 46d4ff9..a4dba21 100755
+--- a/tools/bootrun.sh
++++ b/tools/bootrun.sh
+@@ -1,15 +1,15 @@
+ #!/bin/bash
+ # build user space (JOBFILE= job file), make a boot image, boot it once with fastboot boot (nothing flashed), log for
+-# SECS seconds into LOGDIR (default ~/shiba/logs/run: build-boot.log, test-console.log, test-k.log). Extra boot-args in
++# SECS seconds into LOGDIR (default ${HAKIOS_HOME:-$HOME/husky}/logs/run: build-boot.log, test-console.log, test-k.log). Extra boot-args in
+ # BOOTARGS (usb_lost_reboot=90 after them: a phone that loses its USB link restarts into the active slot, Android;
+ # usb_lost_reboot=0 in BOOTARGS turns it off -- the first one counts; test_reboot_after=600 too: a test build restarts
+ # after ten minutes whatever happens, test_reboot_after=0 in BOOTARGS for a longer run); THERMAL="thermal=0 dvfs=0" turns
+ # the thermal driver and DVFS off. Never set RC or JOBS (userland/build.sh reads them).
+-# What works is BUILT INTO the kernel since 11-12 (CONFIG_DEFAULTS in devices/shiba/configs/shiba.config: touchscreen,
++# What works is BUILT INTO the kernel since 11-12 (CONFIG_DEFAULTS in devices/husky/configs/husky.config: touchscreen,
+ # buttons, fuel gauge, usbmux, thermal, DVFS, the Mali, Metal, the display's flips, the root and /var, Wi-Fi): each holds
+ # unless the command line names it, x=0 turns one off (wifi=0 pcie=0: a run without Wi-Fi). The command line keeps what
+ # the loader reads (cpus, ufs, ufs_write, torch), the GPU's display arguments, the failsafes and the run's own.
+-cd ~/shiba/hackios-kernel; D=~/shiba/darwin-flash; S=${LOGDIR:-$HOME/shiba/logs/run}; mkdir -p $S
++cd ${HAKIOS_HOME:-$HOME/husky}/hackios-kernel; D=${HAKIOS_HOME:-$HOME/husky}/darwin-flash; S=${LOGDIR:-$HOME/husky/logs/run}; mkdir -p $S
+ # DARWIN (11-17): the iOS build the user space is made for MUST be the one on the phone's system volume -- since 11-16
+ # that is 16.6.1 d16ap (arm64e; rebase-13mini.md). build.sh's own default, ../sysimage, is 16.7.16 for the iPhone X
+ # (arm64): a run built against it gave an arm64 HakiosMetal no process loads (no Metal, mediaserverd aborting, no
+@@ -32,9 +32,9 @@ SAFE=""; case "$BOOTARGS" in *usb_lost_reboot=*) ;; *) SAFE="usb_lost_reboot=90"
+ # in BOOTARGS for a longer run by hand)
+ TRA=600
+ case "$BOOTARGS" in *test_reboot_after=*) ;; *) SAFE="$SAFE test_reboot_after=$TRA";; esac
+-# usbmux's serial (lockdownd's UDID: a phone identifier, never in git) from ~/shiba/usb_serial
+-USBSER=""; [ -s ~/shiba/usb_serial ] && USBSER="usb_serial=$(head -1 ~/shiba/usb_serial)"
+-[ -n "$USBSER" ] || echo "bootrun: no ~/shiba/usb_serial (lockdownd's UniqueDeviceID: ideviceinfo -s -k UniqueDeviceID): usbmux without it"
++# usbmux's serial (lockdownd's UDID: a phone identifier, never in git) from ${HAKIOS_HOME:-$HOME/husky}/usb_serial
++USBSER=""; [ -s ${HAKIOS_HOME:-$HOME/husky}/usb_serial ] && USBSER="usb_serial=$(head -1 ${HAKIOS_HOME:-$HOME/husky}/usb_serial)"
++[ -n "$USBSER" ] || echo "bootrun: no ${HAKIOS_HOME:-$HOME/husky}/usb_serial (lockdownd's UniqueDeviceID: ideviceinfo -s -k UniqueDeviceID): usbmux without it"
+ # (torch=3: the flashlight for Darwin -- a hardware switch like touchscreen=1, not a test argument; torch=0 in BOOTARGS: off.
+ # The vibration motor, haptic=5, is OFF by default since 11-11 at the tester's word: every test boot buzzed ~48 s in --
+ # Darwin itself plays a tap and 0.3 s of vibration then -- and his cat minded. haptic=5 in BOOTARGS for a run with it.)
+@@ -59,16 +59,16 @@ for i in $(seq 1 90); do
+   fastboot devices 2>/dev/null | grep -q . && break
+   if adb devices 2>/dev/null | grep -q "device$"; then adb reboot bootloader >/dev/null 2>&1; sleep 8
+   elif adb -P 5039 devices 2>/dev/null | grep -q "device$"; then adb -P 5039 reboot bootloader >/dev/null 2>&1; sleep 8   # (the second adb server: the port's log)
+-  elif lsusb | grep -q 05ac; then timeout 30 python3 devices/shiba/tools/usbmux-reboot.py bootloader >/dev/null 2>&1; sleep 8
++  elif lsusb | grep -q 05ac; then timeout 30 python3 devices/husky/tools/usbmux-reboot.py bootloader >/dev/null 2>&1; sleep 8
+   else sleep 2; fi
+ done
+ fastboot devices 2>/dev/null | grep -q . || { echo "no fastboot device (adb: $(adb devices | grep -c 'device$'), usb: $(lsusb | grep -o '05ac:[0-9a-f]*\|18d1:[0-9a-f]*'))"; exit 1; }
+ timeout 120 fastboot boot $D/test.img >/dev/null 2>&1 || { echo boot failed; exit 1; }
+ for i in $(seq 1 60); do lsusb | grep -q 05ac && break; sleep 2; done
+ rm -f $S/test-console.log $S/test-k.log
+-for i in $(seq 1 20); do timeout 2 python3 devices/shiba/tools/usbmux-log.py /dev/null >/dev/null 2>&1; [ $? -eq 124 ] && break; sleep 2; done
+-timeout ${SECS:-90} python3 devices/shiba/tools/usbmux-log.py $S/test-console.log >/dev/null 2>&1 &
+-timeout ${SECS:-90} python3 devices/shiba/tools/usbmux-log.py -k $S/test-k.log >/dev/null 2>&1
++for i in $(seq 1 20); do timeout 2 python3 devices/husky/tools/usbmux-log.py /dev/null >/dev/null 2>&1; [ $? -eq 124 ] && break; sleep 2; done
++timeout ${SECS:-90} python3 devices/husky/tools/usbmux-log.py $S/test-console.log >/dev/null 2>&1 &
++timeout ${SECS:-90} python3 devices/husky/tools/usbmux-log.py -k $S/test-k.log >/dev/null 2>&1
+ wait
+ # no log at all: nearly always the computer's usbmuxd ("RX transfer stalled"), not the phone -- which then restarts
+ # itself (usb_lost_reboot), with QUIET=1 into the bootloader
+@@ -79,6 +79,6 @@ fi
+ # started the installed one (11-15: with its start sound). Out of it at once.
+ if [ -n "$QUIET" ] && [ -s $S/test-k.log ] && ! grep -aq "restart_fastboot=1" $S/test-k.log; then
+   echo "bootrun: THIS LOG IS NOT THE TEST BOOT'S (no restart_fastboot=1 in its line): the installed image is running -- sent to the bootloader"
+-  timeout 30 python3 devices/shiba/tools/usbmux-reboot.py bootloader >/dev/null 2>&1
++  timeout 30 python3 devices/husky/tools/usbmux-reboot.py bootloader >/dev/null 2>&1
+ fi
+ echo "usb now: $(lsusb | grep -o '05ac:[0-9a-f]*\|18d1:[0-9a-f]*')"
+diff --git a/tools/carve.py b/tools/carve.py
+index 44b2dcd..0d87112 100755
+--- a/tools/carve.py
++++ b/tools/carve.py
+@@ -1,13 +1,13 @@
+ #!/usr/bin/env python3
+ """The Pixel 8's new partition table, made and checked ON THE COMPUTER ONLY (INSTALL-PLAN.md, phase 2).
+ 
+-usage: devices/shiba/tools/carve.py BACKUPDIR GIB
++usage: devices/husky/tools/carve.py BACKUPDIR GIB
+ 
+-BACKUPDIR is what devices/shiba/tools/backup.py made (gpt-sda-head.bin and gpt-sda-tail.bin: LUN 0's first and last
++BACKUPDIR is what devices/husky/tools/backup.py made (gpt-sda-head.bin and gpt-sda-tail.bin: LUN 0's first and last
+ 8 blocks, proven against the phone). GIB is darwin's size in GiB (INSTALL-PLAN.md: 24-32 is a reasonable start).
+ 
+ Nothing here touches the phone. It checks that LUN 0's table is still exactly the one this port was planned on
+-(shiba_install.py: the unit's size, 34 entries at LBA 2, userdata entry 34 from LBA 2449894 to the last usable block),
++(husky_install.py, from this phone: the unit's size, 34 entries at LBA 2, userdata entry 34 from LBA 2449894 to the last usable block),
+ then runs the kernel tree's tools/userdata-carve.py --wipe --entries 64 on a copy of the two files in
+ BACKUPDIR/carve/: the table made longer (34 entries used of 64; the room is there and zeros, which that tool checks),
+ userdata shortened, darwin (APFS container type, a new unique GUID) the last GIB of the unit from a 2 MB boundary as
+@@ -15,7 +15,7 @@ entry 35 -- sda35 under Android. Both copies of the table are made with their CR
+ would, and that tool refuses unless exactly those two entries differ.
+ 
+ It then checks the result again itself, and writes BACKUPDIR/carve/darwin.json: darwin's entry, GUIDs and LBAs, what
+-devices/shiba/tools/darwin-write.py later compares the phone with before it writes anything. Its "protected_blocks"
++devices/husky/tools/darwin-write.py later compares the phone with before it writes anything. Its "protected_blocks"
+ (the Darwin volume at darwin's start, never written once it is there) stays null until phase 4.
+ 
+ What that tool then prints -- the dd commands that put gpt-head.new and gpt-tail.new on the phone, and fastboot -w --
+@@ -30,7 +30,8 @@ import sys
+ import uuid
+ import zlib
+ 
+-import shiba_install as S
++import husky_install as S
++S.require_facts()
+ 
+ 
+ def crc(b):
+diff --git a/tools/darwin-write.py b/tools/darwin-write.py
+index b23d182..bcd3e6a 100755
+--- a/tools/darwin-write.py
++++ b/tools/darwin-write.py
+@@ -1,12 +1,12 @@
+ #!/usr/bin/env python3
+ """The Pixel 8's darwin writer: the kernel tree's tools/darwin-write.py with this phone's darwin (phase 4).
+ 
+-usage: devices/shiba/tools/darwin-write.py [--table DARWIN.JSON] check|sum|plan|write|zero|selftest ...
+-       devices/shiba/tools/darwin-write.py [--table DARWIN.JSON] offline-test GPT-HEAD.NEW
++usage: devices/husky/tools/darwin-write.py [--table DARWIN.JSON] check|sum|plan|write|zero|selftest ...
++       devices/husky/tools/darwin-write.py [--table DARWIN.JSON] offline-test GPT-HEAD.NEW
+ 
+ The commands, the refusals and the log are that tool's (its usage below). What changes is darwin itself: the POCO's
+-constants are replaced by DARWIN.JSON, which devices/shiba/tools/carve.py made with the new table (default:
+-devices/shiba/boot-info/darwin.json, out of git -- copy BACKUPDIR/carve/darwin.json there once that table is on the
++constants are replaced by DARWIN.JSON, which devices/husky/tools/carve.py made with the new table (default:
++devices/husky/boot-info/darwin.json, out of git -- copy BACKUPDIR/carve/darwin.json there once that table is on the
+ phone): entry 35 of LUN 0 (sda35), its unique GUID, its LBAs. Before any write the phone is read again and must say the
+ same, all of it, as that tool checks; the logical unit is checked to be behind the Pixel's UFS controller (13200000.ufs).
+ 
+@@ -19,7 +19,8 @@ import json
+ import os
+ import sys
+ 
+-import shiba_install as S
++import husky_install as S
++S.require_facts()
+ 
+ HERE = os.path.dirname(os.path.abspath(__file__))
+ 
+@@ -28,7 +29,7 @@ def load(path):
+     try:
+         info = json.load(open(path))
+     except FileNotFoundError:
+-        sys.exit('darwin-write: no %s: darwin is made in phase 3 (devices/shiba/tools/carve.py writes it)' % path)
++        sys.exit('darwin-write: no %s: darwin is made in phase 3 (devices/husky/tools/carve.py writes it)' % path)
+     tool = S.upstream('darwin-write')
+     tool.NAME = info['name']
+     tool.TYPE = info['type']
+diff --git a/tools/shiba-usb.sh b/tools/husky-usb.sh
+similarity index 69%
+rename from tools/shiba-usb.sh
+rename to tools/husky-usb.sh
+index cf9f4ee..26ff290 100755
+--- a/tools/shiba-usb.sh
++++ b/tools/husky-usb.sh
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env bash
+ #
+-# shiba-usb.sh -- robust WSL <-> shiba USB/usbmux helper.
++# husky-usb.sh -- robust WSL <-> shiba USB/usbmux helper.
+ #
+ # Encapsulates the connection dance that bites on WSL+usbipd: the busid changes on every replug, iTunes /
+ # Apple Mobile Device Service on Windows grabs the device ("used by Windows"), and usbmuxd drops ("No device
+@@ -8,15 +8,15 @@
+ # explicit busid, so it can never grab the tester's real iPhone.
+ #
+ # Usage:
+-#   shiba-usb.sh status            -- what's connected, attached, mux/pairing state, device mode
+-#   shiba-usb.sh attach [BUSID]    -- bind + attach the shiba Apple device to WSL (force past iTunes)
+-#   shiba-usb.sh mux               -- clean usbmuxd restart, wait for lockdownd pairing
+-#   shiba-usb.sh recover [BUSID]   -- attach + mux (the usual "get me talking to the phone")
+-#   shiba-usb.sh klog [DIR]        -- pull the newest klogsave kernel log via afcclient (DIR default ~/shiba/logs)
+-#   shiba-usb.sh android           -- stop usbmuxd so adb/fastboot can own the device (no more usbmux-vs-adb fight)
+-#   shiba-usb.sh ios               -- bring usbmux back when the phone is in iOS again
++#   husky-usb.sh status            -- what's connected, attached, mux/pairing state, device mode
++#   husky-usb.sh attach [BUSID]    -- bind + attach the shiba Apple device to WSL (force past iTunes)
++#   husky-usb.sh mux               -- clean usbmuxd restart, wait for lockdownd pairing
++#   husky-usb.sh recover [BUSID]   -- attach + mux (the usual "get me talking to the phone")
++#   husky-usb.sh klog [DIR]        -- pull the newest klogsave kernel log via afcclient (DIR default ${HAKIOS_HOME:-$HOME/husky}/logs)
++#   husky-usb.sh android           -- stop usbmuxd so adb/fastboot can own the device (no more usbmux-vs-adb fight)
++#   husky-usb.sh ios               -- bring usbmux back when the phone is in iOS again
+ # Needs: usbipd.exe (Windows), sudo for usbmuxd (no password is stored here), afcclient/idevicepair.
+-# usbmuxd here is the HakiOS fork (~/shiba/usbmuxd-hakios): bounded disconnect (no hangs), Apple
++# usbmuxd here is the HakiOS fork (${HAKIOS_HOME:-$HOME/husky}/usbmuxd-hakios): bounded disconnect (no hangs), Apple
+ # mode-switch disabled, built --without-preflight. Reverts to stock via the systemd drop-in.
+ set -uo pipefail
+ 
+@@ -48,9 +48,9 @@ pick_busid() {
+ 	local want="${1:-}"
+ 	if [ -n "$want" ]; then echo "$want"; return 0; fi
+ 	local ids; ids=$(apple_busids); local n; n=$(echo "$ids" | grep -c .)
+-	if [ "$n" -eq 0 ]; then echo "shiba-usb: no Apple device in usbipd list" >&2; return 1; fi
++	if [ "$n" -eq 0 ]; then echo "husky-usb: no Apple device in usbipd list" >&2; return 1; fi
+ 	if [ "$n" -gt 1 ]; then
+-		echo "shiba-usb: $n Apple devices connected -- REFUSING to guess (SE safety). Pass the busid:" >&2
++		echo "husky-usb: $n Apple devices connected -- REFUSING to guess (SE safety). Pass the busid:" >&2
+ 		usbipd list 2>/dev/null | grep -i '05ac' >&2
+ 		return 1
+ 	fi
+@@ -59,53 +59,53 @@ pick_busid() {
+ 
+ cmd_attach() {
+ 	local b; b=$(pick_busid "${1:-}") || return 1
+-	echo "shiba-usb: busid $b"
++	echo "husky-usb: busid $b"
+ 	usbipd bind --busid "$b" | grep -viE 'already|^$' || true
+ 	local out; out=$(usbipd attach --wsl --busid "$b")
+ 	echo "$out" | tail -1
+ 	if echo "$out" | grep -qi 'used by Windows'; then
+-		echo "shiba-usb: held by Windows (iTunes) -- forcing (safe: single Apple device = shiba)"
++		echo "husky-usb: held by Windows (iTunes) -- forcing (safe: single Apple device = shiba)"
+ 		usbipd bind --force --busid "$b" | tail -1
+ 		usbipd attach --wsl --busid "$b" | tail -1
+ 	fi
+-	local i; for i in $(seq 1 15); do lsusb | grep -q 05ac && { echo "shiba-usb: attached ($(device_mode))"; return 0; }; sleep 1; done
+-	echo "shiba-usb: attach did not show in lsusb (device may be off/rebooting)"; return 1
++	local i; for i in $(seq 1 15); do lsusb | grep -q 05ac && { echo "husky-usb: attached ($(device_mode))"; return 0; }; sleep 1; done
++	echo "husky-usb: attach did not show in lsusb (device may be off/rebooting)"; return 1
+ }
+ 
+ cmd_mux() {
+-	echo "shiba-usb: resetting usbmuxd"
++	echo "husky-usb: resetting usbmuxd"
+ 	sudo sh -c 'pkill -f usbmuxd 2>/dev/null; systemctl reset-failed usbmuxd 2>/dev/null; systemctl restart usbmuxd' || return 1
+ 	local i; for i in $(seq 1 20); do
+-		[ "$(systemctl is-active usbmuxd)" = active ] && idevicepair validate >/dev/null 2>&1 && { echo "shiba-usb: paired, usbmux ready"; return 0; }
++		[ "$(systemctl is-active usbmuxd)" = active ] && idevicepair validate >/dev/null 2>&1 && { echo "husky-usb: paired, usbmux ready"; return 0; }
+ 		sleep 2
+ 	done
+-	echo "shiba-usb: usbmux up but not paired (tap Trust on first pairing of a fresh /var, or replug)"; return 1
++	echo "husky-usb: usbmux up but not paired (tap Trust on first pairing of a fresh /var, or replug)"; return 1
+ }
+ 
+ cmd_klog() {
+-	local dir="${1:-$HOME/shiba/logs}"; mkdir -p "$dir"
++	local dir="${1:-$HOME/husky/logs}"; mkdir -p "$dir"
+ 	local f; f=$(afcclient ls hakios-klog 2>/dev/null | grep -E '^kernel_' | tail -1)
+-	[ -n "$f" ] || { echo "shiba-usb: no klogsave found (is the phone up in iOS + paired? run 'mux')"; return 1; }
++	[ -n "$f" ] || { echo "husky-usb: no klogsave found (is the phone up in iOS + paired? run 'mux')"; return 1; }
+ 	local out="$dir/$f"
+-	timeout 40 afcclient get "hakios-klog/$f" "$out" >/dev/null 2>&1 && echo "shiba-usb: $out ($(wc -l <"$out") lines)" || echo "shiba-usb: pull failed"
++	timeout 40 afcclient get "hakios-klog/$f" "$out" >/dev/null 2>&1 && echo "husky-usb: $out ($(wc -l <"$out") lines)" || echo "husky-usb: pull failed"
+ }
+ 
+ # Hand the device to adb/fastboot: fully stop usbmuxd so it cannot claim the Pixel while it is in
+ # Android/fastboot mode (the old "usbmux breaks adb" conflict). Safe to run any time.
+ cmd_android() {
+-	echo "shiba-usb: stopping usbmuxd so adb/fastboot can own the device"
++	echo "husky-usb: stopping usbmuxd so adb/fastboot can own the device"
+ 	sudo systemctl stop usbmuxd.socket usbmuxd.service 2>/dev/null
+ 	sudo pkill -x usbmuxd 2>/dev/null
+ 	sleep 1
+-	echo "shiba-usb: usbmuxd stopped ($(pgrep -xc usbmuxd) running); mode now: $(device_mode)"
+-	echo "shiba-usb: run 'shiba-usb.sh ios' to bring usbmux back when the phone returns to iOS"
++	echo "husky-usb: usbmuxd stopped ($(pgrep -xc usbmuxd) running); mode now: $(device_mode)"
++	echo "husky-usb: run 'husky-usb.sh ios' to bring usbmux back when the phone returns to iOS"
+ }
+ 
+ # Bring usbmux back (HakiOS fork) once the phone is in iOS again.
+ cmd_ios() {
+ 	case "$(device_mode)" in
+ 		iOS|none-in-wsl) ;;
+-		*) echo "shiba-usb: device is in $(device_mode) mode, not iOS -- refusing to start usbmux (SE safety)"; return 1;;
++		*) echo "husky-usb: device is in $(device_mode) mode, not iOS -- refusing to start usbmux (SE safety)"; return 1;;
+ 	esac
+ 	sudo systemctl start usbmuxd.socket 2>/dev/null
+ 	cmd_mux
+diff --git a/tools/husky_install.py b/tools/husky_install.py
+new file mode 100644
+index 0000000..f3464f9
+--- /dev/null
++++ b/tools/husky_install.py
+@@ -0,0 +1,60 @@
++"""What the Pixel 8 Pro's install tools share: the facts of this phone's storage, and the kernel tree's own tools.
++
++The tools in the kernel tree (tools/backup-partitions.py, userdata-carve.py, darwin-write.py) were written for the POCO
++X5 Pro; devices/husky's (the Pixel 8's) give them that phone's facts. HUSKY PORT: the Pixel 8's facts (a 128 GB LUN 0 of
++31,196,160 blocks, userdata as entry 34 from LBA 2449894...) are NOT this phone's -- the Pixel 8 Pro comes with 128 GB to
++1 TB, other partitions may differ -- and carve.py builds a new partition table from them. So they are left unset here,
++and carve.py and darwin-write.py stop (require_facts) until they are filled in from this phone's own table:
++  - tools/backup.py OUTDIR (reads only) keeps gpt-sda-head.bin and gpt-sda-tail.bin;
++  - on the phone: cat /sys/class/block/sda/size (512-byte sectors: / 8 for 4096-byte blocks), and for userdata
++    /sys/class/block/sdaN/{partition,start,size} (sdaN: readlink /dev/block/by-name/userdata);
++  - the table's entry count, its LBA and the usable range from the GPT header (LBA 1 of gpt-sda-head.bin).
++Check every number twice: they decide where a new table is written.
++"""
++import importlib.util
++import os
++import sys
++
++BS = 4096                               # UFS's block (the same controller as the Pixel 8's: to be confirmed on this phone)
++LUN0_BLOCKS = None                      # /sys/class/block/sda/size / 8
++GPT_ENTRIES = None                      # the GPT header's entry count
++GPT_ENTRIES_LBA = None                  # ... and the LBA of its entries
++GPT_FIRST_USABLE = None
++GPT_LAST_USABLE = None
++USERDATA_ENTRY = None                   # N of sdaN for userdata
++USERDATA_FIRST = None                   # its first LBA (4096-byte blocks)
++DARWIN_ENTRY = None                     # the first free entry once the table is made longer (USERDATA_ENTRY + 1 if last)
++GPT_ENTRIES_AFTER = 64                  # the table made longer: 64 entries (as on the Pixel 8)
++UFS_HOST = '13200000.ufs'               # sysfs: /sys/class/block/sda/device leads through the UFS controller's node
++
++
++def tree():
++    """The kernel tree these tools run in: the first directory up from here (as called, not resolved: devices/husky is
++    a link into the tree) that has tools/userdata-carve.py, or $HAKIOS_TREE."""
++    d = os.path.dirname(os.path.abspath(sys.argv[0] if sys.argv and sys.argv[0] else __file__))
++    for _ in range(6):
++        if os.path.isfile(os.path.join(d, 'tools', 'userdata-carve.py')) and os.path.isdir(os.path.join(d, 'devices')):
++            return d
++        d = os.path.dirname(d)
++    t = os.environ.get('HAKIOS_TREE')
++    if t and os.path.isfile(os.path.join(t, 'tools', 'userdata-carve.py')):
++        return t
++    sys.exit('the kernel tree was not found: run this as devices/husky/tools/... from it, or set HAKIOS_TREE')
++
++
++def require_facts():
++    """Stop unless every storage fact above has been filled in from this phone (see the docstring)."""
++    missing = [n for n in ('LUN0_BLOCKS', 'GPT_ENTRIES', 'GPT_ENTRIES_LBA', 'GPT_FIRST_USABLE', 'GPT_LAST_USABLE',
++                           'USERDATA_ENTRY', 'USERDATA_FIRST', 'DARWIN_ENTRY') if globals()[n] is None]
++    if missing:
++        sys.exit('husky_install: the Pixel 8 Pro\'s storage facts are not filled in yet (%s): devices/husky/tools/'
++                 'husky_install.py says where each comes from. Nothing was read or written.' % ', '.join(missing))
++
++
++def upstream(name):
++    """The kernel tree's tools/NAME.py, loaded as a module (nothing runs: each has a __main__ guard)."""
++    path = os.path.join(tree(), 'tools', name + '.py')
++    spec = importlib.util.spec_from_file_location(name.replace('-', '_'), path)
++    mod = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(mod)
++    return mod
+diff --git a/tools/maps-flicker-test.sh b/tools/maps-flicker-test.sh
+index 2ea9162..0c0cd02 100755
+--- a/tools/maps-flicker-test.sh
++++ b/tools/maps-flicker-test.sh
+@@ -1,14 +1,14 @@
+ #!/bin/bash
+ # The Maps zoom flicker, tested without a hand on the phone: a RAM test boot (bootrun.sh, nothing flashed) with a job
+-# file that unlocks, opens Maps and pinches in and out six times (JOBFILE, default ~/shiba/local-jobs/rc.jobs.mapszoom:
++# file that unlocks, opens Maps and pinches in and out six times (JOBFILE, default ${HAKIOS_HOME:-$HOME/husky}/local-jobs/rc.jobs.mapszoom:
+ # local, it holds the passcode's taps), the ring recording (rec=4) fetched once the pinches are over, its frames
+ # compared (rec-reverts.py): a frame that goes back to the picture before last is the flicker. Exit 1 if any did.
+-# Logs and frames in LOGDIR (default ~/shiba/logs/mapszoom). The phone is left in the test boot (it restarts into the
++# Logs and frames in LOGDIR (default ${HAKIOS_HOME:-$HOME/husky}/logs/mapszoom). The phone is left in the test boot (it restarts into the
+ # bootloader by itself after ten minutes, QUIET=1's restart_fastboot=1), unless FLASHED_BACK=1: then it is rebooted
+ # into the installed image at the end.
+-cd ~/shiba/hackios-kernel || exit 1
+-S=${LOGDIR:-$HOME/shiba/logs/mapszoom}; mkdir -p "$S"
+-JOB=${JOBFILE:-$HOME/shiba/local-jobs/rc.jobs.mapszoom}
++cd ${HAKIOS_HOME:-$HOME/husky}/hackios-kernel || exit 1
++S=${LOGDIR:-$HOME/husky/logs/mapszoom}; mkdir -p "$S"
++JOB=${JOBFILE:-$HOME/husky/local-jobs/rc.jobs.mapszoom}
+ [ -f "$JOB" ] || { echo "maps-flicker-test: no job file $JOB"; exit 1; }
+ # the pinches begin ~85 s after the boot (the job's waits: 50 unlock, 8, 20 for the tiles) and are over 20 s later;
+ # bootrun logs for SECS seconds from the first console line and then returns
+@@ -18,7 +18,7 @@ UP_PATTERN=${UP_PATTERN:-"tl: p 3 1 "}; UPS_NEEDED=${UPS_NEEDED:-6}
+ export JOBFILE="$JOB" QUIET=1 SECS=${SECS:-60} LOGDIR="$S"
+ export BOOTARGS="rec=4 touch_lat=1 torch=0 haptic=0 ${BOOTARGS:-}"
+ echo "maps-flicker-test: booting the test build (job $JOB)"
+-devices/shiba/tools/bootrun.sh || { echo "maps-flicker-test: the test boot failed"; exit 1; }
++devices/husky/tools/bootrun.sh || { echo "maps-flicker-test: the test boot failed"; exit 1; }
+ # The computer's usbmuxd often loses the phone as it re-enumerates (restart it: memory of 11-14); the log is then
+ # empty. Either way the console is watched from here on for the pinches' samples (tl: p TYPE FINGER ...: finger 1's
+ # UP, type 3, ends each pinch) -- the unlock takes a while and the pinches come ~120 s after the kernel's start.
+@@ -29,7 +29,7 @@ usbmuxd_back() {
+ 	echo "$SUDO_PASSWORD" | sudo -S sh -c 'pkill -x usbmuxd; sleep 1; usbmuxd -U usbmux' 2>/dev/null; sleep 6
+ }
+ [ -s "$S/test-console.log" ] || { echo "maps-flicker-test: no console log came: restarting usbmuxd"; [ -n "$SUDO_PASSWORD" ] && usbmuxd_back; }
+-timeout 200 python3 devices/shiba/tools/usbmux-log.py "$S/test-console-2.log" >/dev/null 2>&1 &
++timeout 200 python3 devices/husky/tools/usbmux-log.py "$S/test-console-2.log" >/dev/null 2>&1 &
+ WATCH=$!
+ for i in $(seq 1 40); do
+ 	sleep 5
+@@ -43,7 +43,7 @@ echo "maps-flicker-test: $UPS gesture ends seen in the log"
+ # (no rm -rf: last run's frames and recording are removed by name)
+ [ -d "$S/frames" ] && find "$S/frames" -maxdepth 1 -name '*.ppm' -delete
+ rm -f "$S/zoom.rec"
+-timeout 300 python3 devices/shiba/tools/usbmux-rec.py "$S/zoom.rec" > "$S/rec-fetch.log" 2>&1 || {
++timeout 300 python3 devices/husky/tools/usbmux-rec.py "$S/zoom.rec" > "$S/rec-fetch.log" 2>&1 || {
+ 	echo "maps-flicker-test: the recording could not be fetched:"; tail -3 "$S/rec-fetch.log"; exit 1; }
+ python3 tools/recording.py "$S/zoom.rec" "$S/zoom.mp4" --frames "$S/frames" > "$S/recording.log" 2>&1
+ # the pinches' window: from the first second-finger sample to the last's end, in ms of the kernel's clock
+@@ -53,11 +53,11 @@ if [ "$FROM" = 0 ]; then
+ 	FROM=0; TO=9999999999
+ fi
+ echo "maps-flicker-test: the pinches between $FROM and $TO ms of the kernel's time"
+-python3 devices/shiba/tools/rec-reverts.py "$S/frames" "$FROM" "$TO" --quiet | tee "$S/reverts.txt"
++python3 devices/husky/tools/rec-reverts.py "$S/frames" "$FROM" "$TO" --quiet | tee "$S/reverts.txt"
+ RESULT=${PIPESTATUS[0]}
+ python3 tools/frames.py "$S/test-console.log" 2>/dev/null | grep -E "touch at (4[0-9]|5[0-9]|6[0-9])%,4[0-9]%" | head -8
+ if [ -n "$FLASHED_BACK" ]; then
+-	timeout 30 python3 devices/shiba/tools/usbmux-reboot.py >/dev/null 2>&1
++	timeout 30 python3 devices/husky/tools/usbmux-reboot.py >/dev/null 2>&1
+ fi
+ [ "$RESULT" = 0 ] && echo "maps-flicker-test: PASS (no frame went back)" || echo "maps-flicker-test: FAIL (frames went back: $S/reverts.txt, $S/zoom.mp4)"
+ exit "$RESULT"
+diff --git a/tools/rec-analyze.py b/tools/rec-analyze.py
+index 6c3c4d9..7b9afd1 100644
+--- a/tools/rec-analyze.py
++++ b/tools/rec-analyze.py
+@@ -1,5 +1,5 @@
+ #!/usr/bin/env python3
+-"""rec-analyze.py REC [SHEET.png]: the frames of a screen recording (boot-arg rec=N, devices/shiba/tools/usbmux-rec.py)
++"""rec-analyze.py REC [SHEET.png]: the frames of a screen recording (boot-arg rec=N, devices/husky/tools/usbmux-rec.py)
+ checked one by one with sb_debug=1's strip: its 12 squares of Gray code read where they are in the frame (the strip's
+ own window, userland/src/inject_cube.m: 16-point squares 19 apart from (4.5, 37) points) -- every recorded frame is
+ what the panel began to read, so a frame whose counter is LOWER than the one before was an older picture shown again,
+diff --git a/tools/shiba_install.py b/tools/shiba_install.py
+deleted file mode 100644
+index 7b72368..0000000
+--- a/tools/shiba_install.py
++++ /dev/null
+@@ -1,49 +0,0 @@
+-"""What the Pixel 8's install tools share: the facts of this phone's storage, and the kernel tree's own tools.
+-
+-The tools in the kernel tree (tools/backup-partitions.py, userdata-carve.py, darwin-write.py) were written for the POCO
+-X5 Pro: their partition lists and darwin's position are that phone's. The Pixel 8's tools in devices/shiba/tools/ load
+-them and give them this phone's facts instead, so that every check and refusal they make stays the tested one.
+-
+-The facts below were read from this phone (Android, 2026-11-23) and again by HakiOS's own U-Boot and loader
+-(INSTALL-PLAN.md, phase 1, runs 7-9): LUN 0 (sda) holds 31,196,160 blocks of 4096; its GPT has 34 entries of 128 bytes,
+-all used, at LBA 2 (room for 128 before the first usable LBA, 6), the backup table at LBA 31196155; userdata is entry 34,
+-LBA 2449894..31196154, the last partition, to the last usable LBA.
+-"""
+-import importlib.util
+-import os
+-import sys
+-
+-BS = 4096
+-LUN0_BLOCKS = 31196160
+-GPT_ENTRIES = 34
+-GPT_ENTRIES_LBA = 2
+-GPT_FIRST_USABLE = 6
+-GPT_LAST_USABLE = 31196154
+-USERDATA_ENTRY = 34                     # sda34
+-USERDATA_FIRST = 2449894
+-DARWIN_ENTRY = 35                       # sda35, the first free entry once the table is made longer
+-GPT_ENTRIES_AFTER = 64                  # the table made longer: 64 entries, LBA 2..3 (darwin-write.py reads LBA 1..3)
+-UFS_HOST = '13200000.ufs'               # sysfs: /sys/class/block/sda/device leads through the UFS controller's node
+-
+-
+-def tree():
+-    """The kernel tree these tools run in: the first directory up from here (as called, not resolved: devices/shiba is
+-    a link into the tree) that has tools/userdata-carve.py, or $HAKIOS_TREE."""
+-    d = os.path.dirname(os.path.abspath(sys.argv[0] if sys.argv and sys.argv[0] else __file__))
+-    for _ in range(6):
+-        if os.path.isfile(os.path.join(d, 'tools', 'userdata-carve.py')) and os.path.isdir(os.path.join(d, 'devices')):
+-            return d
+-        d = os.path.dirname(d)
+-    t = os.environ.get('HAKIOS_TREE')
+-    if t and os.path.isfile(os.path.join(t, 'tools', 'userdata-carve.py')):
+-        return t
+-    sys.exit('the kernel tree was not found: run this as devices/shiba/tools/... from it, or set HAKIOS_TREE')
+-
+-
+-def upstream(name):
+-    """The kernel tree's tools/NAME.py, loaded as a module (nothing runs: each has a __main__ guard)."""
+-    path = os.path.join(tree(), 'tools', name + '.py')
+-    spec = importlib.util.spec_from_file_location(name.replace('-', '_'), path)
+-    mod = importlib.util.module_from_spec(spec)
+-    spec.loader.exec_module(mod)
+-    return mod
+diff --git a/tools/usbmux-log.py b/tools/usbmux-log.py
+index 76bc39a..fcfebc4 100755
+--- a/tools/usbmux-log.py
++++ b/tools/usbmux-log.py
+@@ -8,7 +8,7 @@ usage: usbmux-log.py [-k] [OUTPUT]      (stdout, or OUTPUT as well; needs usbmux
+ 
+ usbmuxd: Linux's socket /var/run/usbmuxd, or else Windows' Apple Mobile Device Service (iTunes, Apple Devices) at
+ 127.0.0.1:27015 -- from WSL, run this with Windows' Python, which reaches it and the USB port with no usbipd:
+-  python.exe "$(wslpath -w devices/shiba/tools/usbmux-log.py)" run.txt
++  python.exe "$(wslpath -w devices/husky/tools/usbmux-log.py)" run.txt
+ It waits for the phone (started before HakiOS is, it has the log from the first line the kernel still keeps), and
+ waits for it again when it goes away, until Ctrl+C. OUTPUT is appended to.
+ """
+diff --git a/tools/wcallers.py b/tools/wcallers.py
+index aceb9f7..010b103 100644
+--- a/tools/wcallers.py
++++ b/tools/wcallers.py
+@@ -1,7 +1,7 @@
+ #!/usr/bin/env python3
+ """wcallers.py NAME|ADDR: every Thumb BL/B.W in the firmware's RAM text whose target is the function."""
+ import sys, os, struct, bisect
+-FW = os.path.expanduser('~/shiba/hackios-kernel/fw-wifi/'); BASE = 0x6e0000
++FW = os.path.expanduser(os.environ.get('HAKIOS_HOME', '~/husky') + '/hackios-kernel/fw-wifi/'); BASE = 0x6e0000
+ d = open(FW + 'fw_bcmdhd.bin_4383_a3', 'rb').read()
+ syms = sorted((int(p[0], 16), p[2]) for p in (l.split() for l in open(FW + 'fw_bcmdhd.map_4383_a3')) if len(p) == 3 and not p[2].endswith('__bcmromfn'))
+ addrs = [a for a, _ in syms]
+diff --git a/tools/wdis.py b/tools/wdis.py
+index 0d1b6c3..7106ac9 100644
+--- a/tools/wdis.py
++++ b/tools/wdis.py
+@@ -2,7 +2,7 @@
+ """wdis.py NAME|ADDR [LEN]: disassemble (Thumb) a function of the BCM4383 firmware, with the map's names for branch targets."""
+ import sys, os, struct, bisect
+ from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB
+-FW = os.path.expanduser('~/shiba/hackios-kernel/fw-wifi/')
++FW = os.path.expanduser(os.environ.get('HAKIOS_HOME', '~/husky') + '/hackios-kernel/fw-wifi/')
+ BASE = 0x6e0000
+ d = open(FW + 'fw_bcmdhd.bin_4383_a3', 'rb').read()
+ syms = []
+diff --git a/tools/wgrep.py b/tools/wgrep.py
+index 8d6e119..c9d7b4f 100644
+--- a/tools/wgrep.py
++++ b/tools/wgrep.py
+@@ -2,7 +2,7 @@
+ """wgrep.py REGEX: disassemble the firmware's whole RAM text (Thumb, per function of the map) and print matching lines with the function."""
+ import sys, os, re, bisect
+ from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB
+-FW = os.path.expanduser('~/shiba/hackios-kernel/fw-wifi/'); BASE = 0x6e0000; END = 0x78a888
++FW = os.path.expanduser(os.environ.get('HAKIOS_HOME', '~/husky') + '/hackios-kernel/fw-wifi/'); BASE = 0x6e0000; END = 0x78a888
+ d = open(FW + 'fw_bcmdhd.bin_4383_a3', 'rb').read()
+ syms = sorted(set((int(p[0], 16) & ~1, p[2]) for p in (l.split() for l in open(FW + 'fw_bcmdhd.map_4383_a3')) if len(p) == 3 and p[1] in 'TtWw' and BASE <= int(p[0], 16) < END))
+ rx = re.compile(sys.argv[1]); cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB); cs.skipdata = True
+diff --git a/tools/wsites.py b/tools/wsites.py
+index ef7604c..8dc298d 100644
+--- a/tools/wsites.py
++++ b/tools/wsites.py
+@@ -3,7 +3,7 @@
+ written to evsites.txt; `wsites.py FMT ...` looks formats up."""
+ import sys, os, struct, bisect, re
+ from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB
+-FW = os.path.expanduser('~/shiba/hackios-kernel/fw-wifi/'); BASE = 0x6e0000; END = 0x78a888
++FW = os.path.expanduser(os.environ.get('HAKIOS_HOME', '~/husky') + '/hackios-kernel/fw-wifi/'); BASE = 0x6e0000; END = 0x78a888
+ d = open(FW + 'fw_bcmdhd.bin_4383_a3', 'rb').read()
+ allsyms = [(int(p[0], 16) & ~1, p[2]) for p in (l.split() for l in open(FW + 'fw_bcmdhd.map_4383_a3')) if len(p) == 3 and not p[2].endswith('__bcmromfn')]
+ ev = {a: n for a, n in allsyms if re.match(r'event_log\d$|event_logn$|event_logv$', n)}
+diff --git a/u-boot/boot-image b/u-boot/boot-image
+index d191e0a..33eeab0 100644
+--- a/u-boot/boot-image
++++ b/u-boot/boot-image
+@@ -1,6 +1,6 @@
+ # How Google's bootloader on the Pixel 8 wants the image of `fastboot boot` (tools/mkubootimg.py, boot_image_style()).
+ #
+-# Read on the Pixel 8a (the akita port, 2026-10-31) and confirmed on a Pixel 8's own boot partition (devices/shiba/
++# Read on the Pixel 8a (the akita port, 2026-10-31) and confirmed on a Pixel 8's own boot partition (devices/husky/
+ # pull-boot-info.sh, 2026-11-22; bootloader ripcurrent-17.0-15199481, Android 17):
+ # boot image header version 4, page 4096, the kernel in LZ4's legacy frame (02 21 4c 18), no ramdisk in boot (Android's
+ # is in init_boot); vendor_boot header version 4 without a device tree (the Pixel 8 family has vendor_kernel_boot).
+diff --git a/u-boot/files/board/samsung/exynos-mobile/hakios-husky.env b/u-boot/files/board/samsung/exynos-mobile/hakios-husky.env
+index 9a50e92..2f143a7 100644
+--- a/u-boot/files/board/samsung/exynos-mobile/hakios-husky.env
++++ b/u-boot/files/board/samsung/exynos-mobile/hakios-husky.env
+@@ -1,6 +1,6 @@
+ /*
+  * HakiOS's U-Boot on the Pixel 8 Pro (husky; ported from the Pixel 8 file, not yet run on a husky). Upstream U-Boot's generic Exynos phone board (board/samsung/exynos-mobile),
+- * HakiOS's hakios command (cmd/hakios.c) and the zuma pieces of devices/shiba (hakios_zuma.c, zuma.patch). No keys, no
++ * HakiOS's hakios command (cmd/hakios.c) and the zuma pieces of devices/husky (hakios_zuma.c, zuma.patch). No keys, no
+  * USB and no storage in U-Boot on zuma yet: nothing to choose with, so it boots straight through. The loader and its
+  * payload come from the HKUB container the boot image carries behind U-Boot (hakios load); the screen is the output.
+  * When anything fails, what is in memory stays on the screen for a minute and the phone restarts, into Android.
+@@ -13,7 +13,7 @@ stderr=vidconsole
+ /*
+  * The console kept over the restart (hakios_zuma.c, the device "pstore"): appended to Google's bootloader's own log
+  * buffer (bldr_log_reserved@fd800000: +0 the length, +8 the room, the text from +0x10; read on the phone), which survives
+- * a restart; the next bootloader reports it in Android's /sys/fs/pstore/console-ramoops-0 (devices/shiba/pull-log.sh).
++ * a restart; the next bootloader reports it in Android's /sys/fs/pstore/console-ramoops-0 (devices/husky/pull-log.sh).
+  * Android's ramoops zones ($hakios_pstore) do not survive any restart on the Pixel 8, so none is set.
+  */
+ hakios_bldrlog=0xfd800000
+@@ -71,5 +71,5 @@ bootcmd=icache on; dcache on; if time hakios load; then if test "${hakios_screen
+ /* (2026-11-23: no reset of its own -- a software reset, and the loader's watchdog, left the bootloader keeping none of
+  * the log; the power button's reset keeps it) */
+ hakios_failed=echo; echo "HakiOS: the loader did not start (above); what is in memory:"; hakios info; zuma pstore; \
+-	echo "HakiOS: hold the power button to restart -- the log is kept (devices/shiba/pull-log.sh in Android)"; \
++	echo "HakiOS: hold the power button to restart -- the log is kept (devices/husky/pull-log.sh in Android)"; \
+ 	while true; do sleep 3600; done
+diff --git a/u-boot/files/board/samsung/exynos-mobile/hakios_zuma.c b/u-boot/files/board/samsung/exynos-mobile/hakios_zuma.c
+index f83757d..f6f5bc0 100644
+--- a/u-boot/files/board/samsung/exynos-mobile/hakios_zuma.c
++++ b/u-boot/files/board/samsung/exynos-mobile/hakios_zuma.c
+@@ -456,7 +456,7 @@ static int do_zuma_pmic(struct cmd_tbl *cmdtp, int flag, int argc, char *const a
+ }
+ 
+ /*
+- * The touch screen's power, for the kernel's driver (devices/shiba/drivers/input/hakios.akita_touch.c, touchscreen=1),
++ * The touch screen's power, for the kernel's driver (devices/husky/drivers/input/hakios.akita_touch.c, touchscreen=1),
+  * which does the SPI controller and the chip: as the Pixel 8a's U-Boot did it (hakios_touch), with the Pixel 8's AVDD.
+  * The reset pin (gpp21-2: pinctrl@10C40000, the bank at +0x40: CON +0, DAT +4) an output and low; AVDD (S2MPG14 LDO4M,
+  * register 0x2e: bit 7 on, bits 5:0 the voltage, 1.8 V + 25 mV a step) at 3.3 V (0x3c, zuma-shiba-touch.dtsi) and on;
+diff --git a/u-boot/files/configs/hakios_husky_defconfig b/u-boot/files/configs/hakios_husky_defconfig
+index fca1919..766ca09 100644
+--- a/u-boot/files/configs/hakios_husky_defconfig
++++ b/u-boot/files/configs/hakios_husky_defconfig
+@@ -15,7 +15,7 @@ CONFIG_SYS_MALLOC_LEN=0x2000000
+ CONFIG_SYS_MALLOC_F_LEN=0x16000
+ CONFIG_TARGET_EXYNOS_MOBILE=y
+ CONFIG_HAKIOS_ZUMA=y
+-# four banks of 2 GiB (zuma-shiba.dts, from the phone's memory@... nodes); U-Boot runs in the highest (zuma.patch)
++# four banks of 2 GiB (zuma-husky.dts, from the phone's memory@... nodes); U-Boot runs in the highest (zuma.patch)
+ CONFIG_NR_DRAM_BANKS=4
+ CONFIG_DEFAULT_DEVICE_TREE="exynos/google/zuma-husky"
+ CONFIG_OF_UPSTREAM=y
+diff --git a/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts b/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts
+index 88b1086..b03b159 100644
+--- a/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts
++++ b/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts
+@@ -13,7 +13,7 @@
+  * memory the firmware and the remote processors keep, the panel's framebuffer, the arch timer and PSCI.
+  *
+  * Every number is the phone's own, checked against a Pixel 8's Android device tree (/sys/firmware/fdt, pulled by
+- * devices/shiba/pull-boot-info.sh into boot-info/fdt.dtb; bootloader ripcurrent-17.0-15199481, 2026-11-22): the same
++ * devices/husky/pull-boot-info.sh into boot-info/fdt.dtb; bootloader ripcurrent-17.0-15199481, 2026-11-22): the same
+  * as the Pixel 8a's this file was first written from, but pkvm_guest_firmware (0xd0000 here, 0x100000 on the 8a): the four 2 GiB banks of memory@..., psci { method = "smc" }, the arch timer's clock-frequency,
+  * and the statically placed /reserved-memory regions (the ones in DRAM; regions Linux places itself by size and
+  * alloc-ranges are not placed yet when U-Boot runs). Regions that are not no-map in Android's tree are no-map here
+@@ -46,7 +46,7 @@
+ 		 * DPP0's RDMA reads after Google's bootloader on the Pixel 8 Pro and 7 Pro (zuma and gs201, the same bootloader
+ 		 * family; derekross/omarchy-mobile, husky), and Linux's Pixel 6 trees give the same (gs101-pixel-common.dtsi). On
+ 		 * the Pixel 8a it worked (the akita port, 2026-10-31); on the Pixel 8 it has not been read yet: Android's tree does not say, and Linux reprograms DECON0 before a shell can look.
+-		 * The bootloader leaves DECON0's trigger masked; the environment unmasks it (hakios-shiba.env, preboot). A wrong
++		 * The bootloader leaves DECON0's trigger masked; the environment unmasks it (hakios-husky.env, preboot). A wrong
+ 		 * address writes into free RAM (between abl@f8800000 and dss_log_reserved@fd3f0000), which a restart clears.
+ 		 * No clocks: U-Boot keeps the display running by not touching it.
+ 		 */
+-- 
+2.45.1.windows.1
+

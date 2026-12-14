@@ -1,0 +1,341 @@
+--- a/userland/build.sh
++++ b/userland/build.sh
+@@ -158,8 +158,9 @@
+ # boot volume's bin, bound over the Darwin volume's /bin when that is the root (src/init.c, flash_root).
+ SILEO_BIN="chmod cp mkdir mv rm"
+ # (libhakios.tweaks is the tweak loader of the package manager's prefix, src/inject_tweaks.c: in
+-# SpringBoard the library above opens it, here it is named for the programs that have no library of
+-# ours -- Settings, where a tweak's own pane belongs. Add a program's name to have tweaks in it.)
++# SpringBoard and Settings the library of ours opens it (libhakios.prefs, src/inject_prefs.c, is Settings'
++# own: the answers Battery Health waits for), here it is named for the programs that have no library of
++# ours. Add a program's name to have tweaks in it.)
+ INJECT=${INJECT-"/redwood/lib/libhakios.dylib backboardd containermanagerd containermanagerd_system
+ /redwood/lib/libhakios.sb.dylib SpringBoard
+ /redwood/lib/libhakios.media.dylib mediaserverd
+@@ -168,7 +169,7 @@
+ /redwood/lib/libhakios.akd.dylib akd
+ /redwood/lib/libhakios.installd.dylib installd
+ /redwood/lib/libhakios.bt.dylib BlueTool bluetoothd
+-/redwood/lib/libhakios.tweaks.dylib Preferences
++/redwood/lib/libhakios.prefs.dylib Preferences
+ /redwood/lib/libhakios.kb.dylib *.app"}
+ # INJECT_LOG="wifid ...": those jobs are started with libhakios.log.dylib as well (their os_log lines on the console)
+ [ -n "$INJECT_LOG" ] && INJECT="$INJECT
+@@ -318,6 +319,10 @@
+ 		# program either as the one library the kernel inserts or opened by a library of ours
+ 		$DYN -dynamiclib -install_name /redwood/lib/libhakios.tweaks.dylib -framework CoreFoundation -lobjc \
+ 			-o obj/libhakios.tweaks.dylib src/inject_tweaks.c
++		# ... and inside Settings: Battery Health's answers where iOS has nobody to give them, and the tweak loader
++		# above (src/inject_prefs.c)
++		$DYN -dynamiclib -install_name /redwood/lib/libhakios.prefs.dylib -framework CoreFoundation -framework IOKit -lobjc \
++			-o obj/libhakios.prefs.dylib src/inject_prefs.c
+ 		# ... and inside an application, to say what killed it (src/inject_app.c)
+ 		$DYN -dynamiclib -install_name /redwood/lib/libhakios.app.dylib -lobjc \
+ 			-o obj/libhakios.app.dylib src/inject_app.c
+@@ -520,6 +525,7 @@
+ 	[ -f obj/libhakios.akd.dylib ] && cp obj/libhakios.akd.dylib root/lib/
+ 	[ -f obj/libhakios.installd.dylib ] && cp obj/libhakios.installd.dylib root/lib/
+ 	[ -f obj/libhakios.tweaks.dylib ] && cp obj/libhakios.tweaks.dylib root/lib/
++	[ -f obj/libhakios.prefs.dylib ] && cp obj/libhakios.prefs.dylib root/lib/
+ 	if [ -f obj/HakiosAudio ]; then
+ 		mkdir -p root/lib/HakiosAudio.driver
+ 		cp obj/HakiosAudio root/lib/HakiosAudio.driver/
+--- /dev/null
++++ b/userland/src/inject_prefs.c
+@@ -0,0 +1,242 @@
++/*
++ * libhakios.prefs.dylib: inside Settings (the Preferences program).
++ *
++ * Settings > Battery > Battery Health shows a spinner, and nothing else, for as long as its
++ * +[BatteryUIResourceClass batteryDataUnavailable] says yes. That is when any of four answers is missing:
++ *
++ *   +getManagementState               0: the peak performance state, from powerlogd's preferences
++ *                                     (perfManagementState) and thermalmonitord's notification
++ *   +getBatteryHealthServiceState     -1 or 7: powerd's "Battery Service State" in the power sources list
++ *   +getBatteryMaximumCapacityPercent negative: powerd's "Maximum Capacity Percent" there
++ *   +genuineBatteryStatus             -1: the battery's authentication chip (AppleAuthCPRelay under the
++ *                                     IOPMPowerSource), asked only where MobileGestalt says there is one
++ *
++ * On an iPhone powerd works out the maximum capacity from its own records of the battery and keeps them
++ * in powerlog's container; thermalmonitord and powerlogd say how peak performance is managed; and the
++ * authentication chip says whether the battery is Apple's. Here none of that runs or exists, so the page
++ * never loads. Each of the four is replaced, only when the stock answer is the missing one, by:
++ *
++ *   management state  2, "normal peak performance" (nothing here slows the processors down for the battery)
++ *   service state     0, nothing to report
++ *   maximum capacity  NominalChargeCapacity / DesignCapacity of the kernel's power source
++ *                     (drivers/power/hakios.battery.cpp: the fuel gauge's FullCapNom and DesignCap, as Android
++ *                     shows them)
++ *   genuine status    0, what the page gets on a phone that has no authentication chip to ask, which is true
++ *                     of this one: no claim that the battery is Apple's, and none that it is not
++ *
++ * The class is in BatteryUsageUI.bundle, which Settings loads when Battery is opened: the methods are replaced
++ * on the main queue after an image is added, once the class is there. Each replacement says once on the
++ * console what the stock answer was and what was given instead.
++ *
++ * It also opens the tweak loader of the package manager's prefix (src/inject_tweaks.c), which used to be the
++ * library inserted here: tweaks keep working in Settings.
++ */
++#include <CoreFoundation/CoreFoundation.h>
++#include <IOKit/IOKitLib.h>
++#include <dispatch/dispatch.h>
++#include <dlfcn.h>
++#include <fcntl.h>
++#include <mach-o/dyld.h>
++#include <objc/runtime.h>
++#include <stdarg.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#define HAKIOS_TWEAK_LOADER    "/redwood/lib/libhakios.tweaks.dylib"
++
++static void
++say(const char *format, ...)
++{
++	char line[256];
++	va_list args;
++	int n, fd;
++
++	va_start(args, format);
++	n = vsnprintf(line, sizeof(line), format, args);
++	va_end(args);
++	if (n <= 0) {
++		return;
++	}
++	fd = open("/dev/console", O_WRONLY | O_NOCTTY);
++	if (fd >= 0) {
++		(void)write(fd, line, (size_t)(n < (int)sizeof(line) ? n : (int)sizeof(line) - 1));
++		close(fd);
++	}
++}
++
++/* A number property of the kernel's power source, or -1. */
++static long
++power_source_number(CFStringRef key)
++{
++	io_service_t battery = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("IOPMPowerSource"));
++	CFTypeRef value;
++	long n = -1;
++
++	if (battery == IO_OBJECT_NULL) {
++		return -1;
++	}
++	value = IORegistryEntryCreateCFProperty(battery, key, kCFAllocatorDefault, 0);
++	if (value != NULL) {
++		if (CFGetTypeID(value) != CFNumberGetTypeID() || !CFNumberGetValue((CFNumberRef)value, kCFNumberLongType, &n)) {
++			n = -1;
++		}
++		CFRelease(value);
++	}
++	IOObjectRelease(battery);
++	return n;
++}
++
++typedef int (*answer_fn)(id, SEL);
++
++static answer_fn stock_management, stock_service, stock_capacity, stock_genuine;
++static bool said_management, said_service, said_capacity, said_genuine;
++
++static int
++management_state(id self, SEL cmd)
++{
++	int stock = stock_management(self, cmd);
++
++	if (stock != 0) {
++		return stock;
++	}
++	if (!said_management) {
++		said_management = true;
++		say("hakios: battery health: no peak performance state (0): 2 given, normal peak performance\n");
++	}
++	return 2;
++}
++
++static int
++service_state(id self, SEL cmd)
++{
++	int stock = stock_service(self, cmd);
++
++	if (stock != -1 && stock != 7) {
++		return stock;
++	}
++	if (!said_service) {
++		said_service = true;
++		say("hakios: battery health: no battery service state from powerd (%d): 0 given\n", stock);
++	}
++	return 0;
++}
++
++static int
++maximum_capacity(id self, SEL cmd)
++{
++	int stock = stock_capacity(self, cmd);
++	long nominal, design;
++	int percent;
++
++	if (stock >= 0) {
++		return stock;
++	}
++	nominal = power_source_number(CFSTR("NominalChargeCapacity"));
++	design = power_source_number(CFSTR("DesignCapacity"));
++	if (nominal <= 0 || design <= 0) {
++		if (!said_capacity) {
++			said_capacity = true;
++			say("hakios: battery health: no maximum capacity from powerd (%d), and the power source has no "
++			    "NominalChargeCapacity (%ld) or DesignCapacity (%ld)\n", stock, nominal, design);
++		}
++		return stock;
++	}
++	percent = (int)((nominal * 100 + design / 2) / design);
++	percent = percent > 100 ? 100 : percent;
++	if (!said_capacity) {
++		said_capacity = true;
++		say("hakios: battery health: no maximum capacity from powerd (%d): %d %% given (%ld of %ld mAh)\n",
++		    stock, percent, nominal, design);
++	}
++	return percent;
++}
++
++static int
++genuine_status(id self, SEL cmd)
++{
++	int stock = stock_genuine(self, cmd);
++
++	if (stock != -1) {
++		return stock;
++	}
++	if (!said_genuine) {
++		said_genuine = true;
++		say("hakios: battery health: no battery authentication chip to ask (-1): 0 given, as on a phone without one\n");
++	}
++	return 0;
++}
++
++static answer_fn
++replace(Class cls, const char *name, IMP mine)
++{
++	Method method = class_getClassMethod(cls, sel_registerName(name));
++
++	if (method == NULL) {
++		say("hakios: battery health: +[BatteryUIResourceClass %s] is not there\n", name);
++		return NULL;
++	}
++	return (answer_fn)method_setImplementation(method, mine);
++}
++
++static bool hooked, queued;
++
++static void
++hook_battery_health(void *unused)
++{
++	Class cls;
++	answer_fn m, s, c, g;
++
++	(void)unused;
++	queued = false;
++	if (hooked || (cls = objc_getClass("BatteryUIResourceClass")) == Nil) {
++		return;
++	}
++	hooked = true;
++	/* (the stock ones are kept before any is replaced: a missing method leaves all four as they are) */
++	if (class_getClassMethod(cls, sel_registerName("getManagementState")) == NULL ||
++	    class_getClassMethod(cls, sel_registerName("getBatteryHealthServiceState")) == NULL ||
++	    class_getClassMethod(cls, sel_registerName("getBatteryMaximumCapacityPercent")) == NULL ||
++	    class_getClassMethod(cls, sel_registerName("genuineBatteryStatus")) == NULL) {
++		say("hakios: battery health: BatteryUIResourceClass is not the one of iOS 16.6.1: left as it is\n");
++		return;
++	}
++	m = (answer_fn)method_getImplementation(class_getClassMethod(cls, sel_registerName("getManagementState")));
++	s = (answer_fn)method_getImplementation(class_getClassMethod(cls, sel_registerName("getBatteryHealthServiceState")));
++	c = (answer_fn)method_getImplementation(class_getClassMethod(cls, sel_registerName("getBatteryMaximumCapacityPercent")));
++	g = (answer_fn)method_getImplementation(class_getClassMethod(cls, sel_registerName("genuineBatteryStatus")));
++	stock_management = m;
++	stock_service = s;
++	stock_capacity = c;
++	stock_genuine = g;
++	replace(cls, "getManagementState", (IMP)management_state);
++	replace(cls, "getBatteryHealthServiceState", (IMP)service_state);
++	replace(cls, "getBatteryMaximumCapacityPercent", (IMP)maximum_capacity);
++	replace(cls, "genuineBatteryStatus", (IMP)genuine_status);
++	say("hakios: battery health: Settings' four answers have their fallbacks\n");
++}
++
++/* With every image added: once BatteryUsageUI.bundle is in, on the main queue (the Objective-C runtime has its classes by then). */
++static void
++image_added(const struct mach_header *header, intptr_t slide)
++{
++	(void)header;
++	(void)slide;
++	if (!hooked && !queued) {
++		queued = true;
++		dispatch_async_f(dispatch_get_main_queue(), NULL, hook_battery_health);
++	}
++}
++
++__attribute__((constructor))
++static void
++hakios_prefs_init(void)
++{
++	struct stat st;
++
++	if (stat("/var/jb/usr/lib/TweakInject", &st) == 0 && dlopen(HAKIOS_TWEAK_LOADER, RTLD_NOW | RTLD_GLOBAL) == NULL) {
++		say("hakios: the tweak loader %s: %s\n", HAKIOS_TWEAK_LOADER, dlerror());
++	}
++	_dyld_register_func_for_add_image(image_added);
++}
+--- a/userland/src/init.c
++++ b/userland/src/init.c
+@@ -1279,6 +1279,43 @@
+ 	staged_reachable = chdir(STAGED_APPS) == 0;
+ }
+ 
++/*
++ * powerd's record of the battery's health, taken away once. powerd keeps the maximum capacity it has shown
++ * (Settings > Battery > Battery Health) in com.apple.batteryhealthdata under /var/MobileSoftwareUpdate/Hardware/Battery,
++ * and only ever lowers it: a higher full charge from the power source is not taken. Until image 35 the kernel gave
++ * the fuel gauge's FullCapRep as the full charge, lower than the FullCapNom it gives now (the one Android shows), and
++ * the record kept the lower number (85 % instead of 91 %). Without the record powerd starts again from what the power
++ * source says. /private/var/db/hakios-battery-health-fullcapnom says it is done; delete it for another time.
++ */
++#define BATTERY_HEALTH_DONE     "/private/var/db/hakios-battery-health-fullcapnom"
++
++static void
++battery_health_record_once(void)
++{
++	static const char *const records[] = {
++		"/private/var/MobileSoftwareUpdate/Hardware/Battery/Library/Preferences/com.apple.batteryhealthdata.plist",
++		"/private/var/preferences/com.apple.batteryhealthdata.plist",       /* (the older place powerd reads once) */
++		"/private/var/root/Library/Preferences/com.apple.batteryhealthdata.plist",
++	};
++	struct stat st;
++	unsigned gone = 0;
++	int fd;
++
++	if (!var_kept || lstat(BATTERY_HEALTH_DONE, &st) == 0) {
++		return;
++	}
++	for (unsigned i = 0; i < sizeof(records) / sizeof(records[0]); i++) {
++		if (unlink(records[i]) == 0) {
++			gone++;
++		}
++	}
++	fd = open(BATTERY_HEALTH_DONE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
++	if (fd >= 0) {
++		close(fd);
++	}
++	printf("  powerd's battery health record: %u file(s) taken away, once (the full charge is FullCapNom now)\n", gone);
++}
++
+ static void
+ staged_apps_after_mount(void)
+ {
+@@ -1429,6 +1466,7 @@
+ 		line = end + 1;
+ 	}
+ 	staged_apps_after_mount();
++	battery_health_record_once();
+ 	/*
+ 	 * logd takes a log directory without this marker for one left by an
+ 	 * older system, to be converted by logd_helper; these are brand new.

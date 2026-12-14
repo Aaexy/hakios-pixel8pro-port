@@ -1,0 +1,19 @@
+diff --git a/tools/bootrun.sh b/tools/bootrun.sh
+index a4dba21..e0d389e 100755
+--- a/tools/bootrun.sh
++++ b/tools/bootrun.sh
+@@ -19,10 +19,13 @@ export DARWIN=${DARWIN:-../sysimage-d16ap}
+ # iPhone 11's library from ~/ca-share), the panel at 120 Hz, zero-copy scan-out. GPU=0: iOS draws in software -- what the
+ # Wi-Fi/USB runs of 11-09 did by accident, 10-25 fps, the big cores at 75 C (the tester's video of 23:12 was one).
+ # (The GPU arguments take ~140 of the 495 characters: 453 with them alone; GPU=0 when a test needs the room.)
++# The screen (12-12): the whole hk3 panel, 1344 x 2991 at scale 3 (448 x 997 points), told it is an iPhone 13 Pro
++# Max's (fbsubtype=2778) for UIKit's tables; its keyboard is fixed by userland's libhakios.kb.dylib (inject_kb.c),
++# which reads fbwidth/fbscale from here. fbwidth=1284 fbheight=2778 in BOOTARGS: the 13 Pro Max's own size, a border.
+ case "${JOBFILE:-rc.jobs.maldraw}" in rc.jobs.maldraw) GPU=${GPU-0};; *) GPU=${GPU-1};; esac
+ if [ "$GPU" = 1 ]; then
+   export METAL_PLUGIN=${METAL_PLUGIN-ca} EXTRA_SHARE=${EXTRA_SHARE-$HOME/ca-share}
+-  case "$BOOTARGS" in *ca_metallib=*) ;; *) BOOTARGS="ca_metallib=/redwood/share/ca-share/QuartzCore-default.metallib display_hz=120 fbwidth=1080 fbheight=2340 fbscale=3 fbsubtype=2340 fb_zc=1 anim_max=1 $BOOTARGS";; esac
++  case "$BOOTARGS" in *ca_metallib=*) ;; *) BOOTARGS="ca_metallib=/redwood/share/ca-share/QuartzCore-default.metallib display_hz=120 fbwidth=1344 fbheight=2991 fbscale=3 fbsubtype=2778 fb_zc=1 anim_max=1 $BOOTARGS";; esac
+ fi
+ env -u RC -u JOBS BIG_IN_ROOT=1 RC_JOBS=${JOBFILE:-rc.jobs.maldraw} HAKIOS_METAL_OUT=${HAKIOS_METAL_OUT:-ios-mali} LOCKDOWND=1 BLUETOOTH=${BLUETOOTH-1} CRYPTEXES=flash FLASHBOOT=1 REST=1 userland/build.sh > $S/build-boot.log 2>&1 || { echo build failed; exit 1; }
+ # the safety arguments first (a long command line loses its end: the loader keeps 607 characters, ~110 of them its own),

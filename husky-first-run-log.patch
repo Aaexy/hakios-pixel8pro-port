@@ -1,0 +1,289 @@
+From a61ce71c51bde1c7b3dc0b8b8eea95901398b705 Mon Sep 17 00:00:00 2001
+From: husky-port <husky-port@localhost>
+Date: Fri, 11 Dec 2026 21:29:55 -0500
+Subject: [PATCH] husky: the first run's log, from Android 17's bootloader
+
+The same run as the video's, on the Pixel 8 Pro updated to Android 17, whose
+bootloader keeps its log: U-Boot, the loader (1344 x 2992, platform akita, the
+six banks' 10 GB seen), the kernel to user space and hello's own exit (exit 0),
+then the initproc panic and the loader's reset. The ECID taken out.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../first-boot-2026-12-11-husky-hello-log.txt | 245 ++++++++++++++++++
+ .../first-boot-2026-12-11-husky-hello.txt     |  10 +
+ 2 files changed, 255 insertions(+)
+ create mode 100644 boot-info/first-boot-2026-12-11-husky-hello-log.txt
+
+diff --git a/boot-info/first-boot-2026-12-11-husky-hello-log.txt b/boot-info/first-boot-2026-12-11-husky-hello-log.txt
+new file mode 100644
+index 0000000..f5f6979
+--- /dev/null
++++ b/boot-info/first-boot-2026-12-11-husky-hello-log.txt
+@@ -0,0 +1,245 @@
++===== HakiOS U-Boot on zuma: from here, U-Boot, the loader and the kernel =====
++Core:  9 devices, 8 uclasses, devicetree: separate
++MMC:   
++Loading Environment from nowhere... OK
++In:    nulldev
++Out:   vidconsole
++Err:   vidconsole
++Net:   No ethernet found.
++[oosexgang] display: DECON0 trigger unmasked
++[oosexgang] watchdog 0x10060000: WTCON 0x1af39, WTDAT 65455, WTCNT 51839: counting, stopped
++[oosexgang] watchdog 0x10070000: WTCON 0x18021, WTDAT 32768, WTCNT 32768: counting, stopped
++[oosexgang] watchdog 0x10060000: kept as a net, as slow as it counts (WTCON 0x1ff39)
++[oosexgang] touch: before: LDO4M 0x3c, LDO25M 0x2c, reset pin CON 0x22220022 DAT 0xab
++[oosexgang] touch: powered, out of reset: LDO4M 0xbc (AVDD), LDO25M 0xac (DVDD), reset pin DAT 0xab
++[oosexgang] panel: google-hk3.20800a (the kernel's panel_name=?)
++scanning bus for devices...
++[oosexgang] ufs: as the bootloader left it: HCE 0x1 HCS 0x10f IS 0x400 UIC 0x17/0x0 UEC PA 0x80000010 DL 0x0 N 0x0 T 0x0 DME 0x0
++[oosexgang] ufs: UniPro clock 178000000 Hz (from the bootloader's count; the bootloader's 1 us count 178)
++[oosexgang] ufs: PHY out of isolation (PMU 0x1); IO coherency 0x13 -> 0x13
++[oosexgang] ufs: device powered: vcc gpp0 CON 0x2010 DAT 0x8 -> 0x2010 0xa; gph5 CON 0x21 PUD 0x1 -> 0x22 0x0
++[oosexgang] ufs: link up: 2 of 2 lanes connected, the device's max HS gear 4 (PWM-G1 for now)
++[oosexgang] ufs: the device answers (NOP IN after 1 tries)
++[oosexgang] ufs: device initialised in 1 ms
++[oosexgang] ufs: the device's reference clock: 38.4 MHz (bRefClkFreq 2; the PHY's tables are for 38.4)
++[oosexgang] ufs: PWM-G1: LUN 0 block 0 read in 9990 us: crc32 161dd6f8, bytes 0x1fe 55 aa
++[oosexgang] ufs: HS-G4 rate B, 2/2 lanes active
++[oosexgang] ufs: HS-G4: LUN 0 block 0 read in 2650 us: crc32 161dd6f8, bytes 0x1fe 55 aa
++[oosexgang] ufs: up from cold (UFSHCI 3.0, list at 00000000efe00000), read only
++  Device 0: (0:0) Vendor: SAMSUNG Prod.: KLUDG4UHGC-B0E1 Rev: 3203
++            Type: Hard Disk
++            Capacity: 121860.0 MB = 119.0 GB (31196160 x 4096)
++  Device 1: (0:1) Vendor: SAMSUNG Prod.: KLUDG4UHGC-B0E1 Rev: 3203
++            Type: Hard Disk
++            Capacity: 32.0 MB = 0.0 GB (8192 x 4096)
++  Device 2: (0:2) Vendor: SAMSUNG Prod.: KLUDG4UHGC-B0E1 Rev: 3203
++            Type: Hard Disk
++            Capacity: 32.0 MB = 0.0 GB (8192 x 4096)
++  Device 3: (0:3) Vendor: SAMSUNG Prod.: KLUDG4UHGC-B0E1 Rev: 3203
++            Type: Hard Disk
++            Capacity: 4.0 MB = 0.0 GB (1024 x 4096)
++.[2KHit any key to stop autoboot: 0
++[oosexgang] hakios: an HKUB container of 0x1021800 bytes at 0x80100000 (carried by the boot image; U-Boot was loaded at 0x80000000)
++[oosexgang] hakios: payload of 16825808 bytes at 0xf0000000
++[oosexgang] hakios: loader of 83968 bytes at 0xafcea0000
++
++time: 0.050 seconds
++Booting <NULL>
++== XNULOADER v3 ==
++
++   #   #   ###   #   #  #####   ###    ####
++   #   #  #   #  #  #     #    #   #  #
++   #####  #####  ###      #    #   #   ###
++   #   #  #   #  #  #     #    #   #      #
++   #   #  #   #  #   #  #####   ###   ####
++
++   hello hakios-kernel!
++   kernel.ver=2.3.4-hakios-darwin22.5-zuma-g6cd8689b
++
++CurrentEL=2 MIDR=411fd461 MMFR0=22200101122 CNTFRQ=24576000 image=afc255000
++display 1344 x 2992 at fac00000
++platform akita
++watchdog: Samsung's at 10060000, WTCON 1ff39: counting, fed while the loader waits
++payload entry 'kernel' size 1007c98
++payload entry 'ramdisk' size 4060
++payload entry 'cmdline' size 1a
++payload entry 'kernel.ver' size 27
++kernel va fffffff007004000..fffffff008408000 entry fffffff0074424a8
++largest free block 880000000 size 27c000000
++phys window 880000000 size 180000000, claim status 0
++kernel loaded at pa 883004000..884408000
++ramdisk at pa 884408000 size 8000
++return slot patched at 8834437f0, checkpoint 0
++cmdline: 93 of 607 characters
++cores for the kernel, in the order it takes them: 0 100 200 300 400 500 600 700 800
++device tree 884410000 len 3eb8, boot_args 884420000, top 884424000
++cmdline: debug=0x8 rd=md0 hakios_kver=2.3.4-hakios-darwin22.5-zuma-g6cd8689b -v cpus=1 hakios_arm64e=1
++jumping to 8834424a8
++log: 4096 bytes written to klog (8000000000000007), read back not tried (0)
++kernel returned: log at 883bdc9c0, 22090 bytes
++returned 22090 0log: 24576 bytes written to klog (8000000000000007), read back not tried (0)
++
++== KERNEL LOG (12347 bytes from 9743 of 22090) ==
++21]: Skywalk: sk_copy64_32 ... PASSED
++[   29.030926]: Skywalk: sk_copy32_32 ... PASSED
++[   29.030932]: Skywalk: sk_copy64_40 ... PASSED
++[   29.030938]: Skywalk: sk_copy64_64x ... PASSED
++[   29.030945]: Skywalk: sk_copy64_32x ... PASSED
++[   29.030952]: Skywalk: sk_copy64_8x ... PASSED
++[   29.030958]: Skywalk: sk_copy64_4x ... PASSED
++[   29.030968]: Skywalk: sk_zero_16 ... PASSED
++[   29.030974]: Skywalk: sk_zero_32 ... PASSED
++[   29.030989]: Skywalk: sk_zero_48 ... PASSED
++[   29.030996]: Skywalk: sk_zero_128 ... PASSED
++[   29.031087]: Skywalk: memcmp mask ... PASSED
++[   29.032950]: bsd_init: calling memorystatus_freeze_init
++[   29.032956]: bsd_init: calling memorystatus_init
++[   29.033233]: bsd_init: calling sysctl_mib_init
++[   29.033246]: bsd_init: calling bsd_autoconf
++[   29.033250]: bsd_autoconf: calling kminit
++[   29.039747]: bsd_init: calling loopattach
++[   29.041069]: ifnet_attach: All kernel threads created for interface lo0 have been scheduled at least once. Proceeding.
++[   29.041357]: bsd_init: calling ether_family_init
++[   29.041826]: bsd_init: calling net_init_run
++[   29.042298]: skip attaching fsw to lo0 using legacy TX modelReinit'd ND information for interface lo0
++[   29.044057]: bsd_init: calling inittodr
++[   29.044065]: bsd_init: calling setconf
++[   29.044404]: PMRD: sysPowerDownHandler message kIOMessageSystemCapabilityChange
++[   29.044414]: PMRD: sysPowerDownHandler cap f -> f (flags 2)
++[   29.044431]: PMRD: tellChangeUp OFF_STATE->ON_STATE
++[   29.044459]: PMRD: PowerChangeDone: OFF_STATE->ON_STATE
++[   29.044465]: PMRD: Force re-evaluating aggressiveness
++[   29.044475]: PMRD: changePowerStateWithTagToPriv(ON_STATE, 30002)
++[   29.044513]: PMRD: PowerChangeOverride (ON_STATE->ON_STATE, f, 0x2) tag 0x10001
++[   29.044521]: PMRD: PowerChangeDone: ON_STATE->ON_STATE
++[   29.044529]: PMRD: PowerChangeOverride (ON_STATE->ON_STATE, f, 0x302) tag 0x40064
++[   29.044548]: PMRD: PowerChangeDone: ON_STATE->ON_STATE
++[   29.044554]: PMRD: PowerChangeOverride (ON_STATE->ON_STATE, f, 0x302) tag 0x50064
++[   29.044567]: PMRD: PowerChangeDone: ON_STATE->ON_STATE
++[   29.044590]: PMRD: adjustPowerState ON_STATE, asap 0, idleSleepEnabled 0
++[   29.044597]: PMRD: changePowerStateWithTagToPriv(ON_STATE, 60008)
++[   29.044614]: PMRD: PowerChangeOverride (ON_STATE->ON_STATE, f, 0x2) tag 0x30002
++[   29.044621]: PMRD: PowerChangeDone: ON_STATE->ON_STATE
++[   29.044631]: PMRD: PowerChangeOverride (ON_STATE->ON_STATE, f, 0x2) tag 0x60008
++[   29.044638]: PMRD: PowerChangeDone: ON_STATE->ON_STATE
++[   29.044990]: cpu_start() cpu: 0
++[   29.045647]: MiniIOMobileFramebuffer: display 1125x2436 on a panel of 1344x2992 (5376 bytes per row)
++[   29.147693]: !BSD
++[   29.148009]: Added memory device md0/rmd0 (01000000/0D000000) at FFFFFFF008408000 for 0000000000008000
++[   29.148027]: BSD root: md0, major 1, minor 0
++[   29.148108]: bsd_init: vfs_mountroot
++[   29.149462]: bsd_init: calling VFS_ROOT
++[   29.149508]: bsd_init: calling devfs_kernel_mount
++[   29.150417]: bsd_init: calling siginit
++[   29.150424]: bsd_init: calling bsd_utaskbootstrap
++[   29.151095]: bsd_init: calling mountroot_post_hook
++[   29.151102]: bsd_init: done
++[   29.151119]: vm_free_delayed_pages: initialized 0 free pages
++[   29.151561]: VM Swap Subsystem is ON
++[   29.152092]: Failed to open swap file 2
++[   29.152101]: vm_swap_create_file failed @ 29 secs
++[   29.152173]: vm_swap_create_file failed @ 29 secs
++[   29.152347]: No POST boot-arg set.
++[   29.152352]: bsd_init: bsd_do_post - doneload_init_program: attempting to load /usr/appleinternal/sbin/launchd.development
++[   29.153365]: load_init_program: attempting to load /sbin/launchd
++[   29.162479]: pid 1 exited -- no exit reason available -- (signal 0, exit 0)
++[   29.162663]: coredump (launchd, pid 1): writing core to /private/var/cores/launchd.core
++[   29.162872]: coredump (launchd, pid 1): failed to open core dump file /private/var/cores/launchd.core: error 2
++[   29.162989]: coredump (launchd, pid 1): core dump failed: error 2
++
++[   29.163125]: Failed to generate core file for pid: 1: error 2, took 0.000 seconds
++
++--- panic buffer ---
++panic(cpu 0 caller 0xfffffff007ae8240): initproc failed to start -- no exit reason available -- (signal 0, exit status 0 )
++Debugger message: panic
++Device: Not set yet
++Hardware Model: Not set yet
++ECID: (removed)
++Boot args: debug=0x8 rd=md0 hakios_kver=2.3.4-hakios-darwin22.5-zuma-g6cd8689b -v cpus=1 hakios_arm64e=1
++Memory ID: 0x0
++OS release type: Not set yet
++OS version: Not set yet
++Kernel version: Darwin Kernel Version 22.5.0: Sun Oct 25 22:52:46 PDT 2026; shimoku:xnu-8796.121.2[xnu-8796.121.2-dirty]/BUILD/obj/DEVELOPMENT_ARM64_BCM2837
++Kernel UUID: D216EA21-E9A7-3450-87D3-B80DDBAE487F
++Boot session UUID: A7439090-F82C-4073-8F24-C1601C78452A
++iBoot version: iBoot-8422.100.650
++iBoot Stage 2 version: 
++secure boot?: NO
++roots installed: 0
++Paniclog version: 14
++Kernel text base:  0xfffffff007004000
++mach_absolute_time: 0x2ab7e4e1
++Epoch Time:        sec       usec
++  Boot    : 0x0000001d 0x0000432a
++  Sleep   : 0x00000000 0x00000000
++  Wake    : 0x00000000 0x00000000
++  Calendar: 0x0000001d 0x00027a4d
++
++Zone info:
++  Zone map: 0xfffffff405338000 - 0xfffffffa05338000
++  . PGZ   : 0xfffffff405338000 - 0xfffffff4082ac000
++  . VM    : 0xfffffff4082ac000 - 0xfffffff4ee1f4000
++  . RO    : 0xfffffff4ee1f4000 - 0xfffffff53ac60000
++  . GEN0  : 0xfffffff53ac60000 - 0xfffffff620ba8000
++  . GEN1  : 0xfffffff620ba8000 - 0xfffffff706af0000
++  . GEN2  : 0xfffffff706af0000 - 0xfffffff7eca38000
++  . GEN3  : 0xfffffff7eca38000 - 0xfffffff8d2980000
++  . DATA  : 0xfffffff8d2980000 - 0xfffffffa05338000
++  Metadata: 0xfffffff3fa958000 - 0xfffffff3fc158000
++  Bitmaps : 0xfffffff3fc158000 - 0xfffffff3fd328000
++  Extra   : 0 - 0
++
++TPIDRx_ELy = {1: 0xfffffff706bdef70  0: 0x0000000000000000  0ro: 0x0000000000000000 }
++CORE 0 is the one that panicked. Check the full backtrace for details.
++Compressor Info: 0% of compressed pages limit (OK) and 0% of segments limit (OK) with 0 swapfiles and OK swap space
++Panicked task 0xfffffff8d2934b30: 2 pages, 1 threads: pid 1: launchd
++Panicked thread: 0xfffffff706bdef70, backtrace: 0xfffffffa0bc3f4e0, tid: 174
++		  lr: 0xfffffff0072d1e48  fp: 0xfffffffa0bc3f570
++		  lr: 0xfffffff0074501f4  fp: 0xfffffffa0bc3f590
++		  lr: 0xfffffff0074410c4  fp: 0xfffffffa0bc3f5e0
++		  lr: 0xfffffff007ac95a4  fp: 0xfffffffa0bc3f700
++		  lr: 0xfffffff0074405a4  fp: 0xfffffffa0bc3f710
++		  lr: 0xfffffff0072d14d4  fp: 0xfffffffa0bc3fac0
++		  lr: 0xfffffff0072d251c  fp: 0xfffffffa0bc3fb40
++		  lr: 0xfffffff007a956f0  fp: 0xfffffffa0bc3fb60
++		  lr: 0xfffffff007ae8240  fp: 0xfffffffa0bc3fbb0
++		  lr: 0xfffffff0077b0f28  fp: 0xfffffffa0bc3fce0
++		  lr: 0xfffffff0077b05dc  fp: 0xfffffffa0bc3fd70
++		  lr: 0xfffffff0077b040c  fp: 0xfffffffa0bc3fd80
++		  lr: 0xfffffff0079002f0  fp: 0xfffffffa0bc3fdf0
++		  lr: 0xfffffff007ac9670  fp: 0xfffffffa0bc3ff10
++		  lr: 0xfffffff0074405a4  fp: 0xfffffffa0bc3ff20
++
++PMOC....0...kcd_c_type..0...kcd_c_totalout)..0...kcd_c_totalin...;.X...Y...Hbf``0.... .......................................................b...8...dgy....c...h......b...@....... ......... 3.,...D.....$........b.r...........A............$57.hLI*6...A...!...........d`.
++... ."..........RB...gG....1........@...gp@U.............O
++5C...].......3.......S......Rs....R......3................L...........K..........K....L...BV...FV&f
++..!
++F.Ff...
++...................V.y.............fz...F...zF......\..................X}...PO...........,}....0W...._W......x... _3...x'g_#.cs.................../....h....../%5...4............B...(...67...@!#1;3...8>...,.........H...X...D."..........	.........U...............f...).f....I
++...e
++................0......E...f&.........@;......2.b. ...b.......e`h`......A$......2...@....... ...o......6....!.......2.R.@....... .............n.............	1L..........A.......r........... ..............d.....................j.............b........k............sj......w.......t...............(..........................h>2.........r.....................?.yI...............&.......w......^...Q............b....o2:.....024( ...{.........\YdA46...N\ ..........K.......q)...........R....G........... ...B9@
++.........B...G...@X........R.@...
++...2......#.......b......... ..0u.{.......p....LCdq...%....(...[...7i.......A.0k.............
++.......&.........;...sD@.'P............. ....._............_Z._...........$.............T............E....,...(..............................P............._........~......B.?...:...r...7....D..........*D........&...Q.................-.a8.......q.....................l...G*.W.......................................Z.............._:T.=.........B.?.........3+..........	.......f1T.........s.........................*.?..~..........)............y%...y...y.........%.E......)Pk.R.........:TgI%..............ra..................8....A=.........B........*........t..........8..................................................
++AM........................r3...4............7....G.../......B.../L]....-pz9......OT~;m....J......l....................._...............Z^...$............................................&.........''......-...6b......
++?&......O.P..............ra..............._.T.=.........B.?.....................Pg..........},C,X......&I.......d.........-...lb...........^.......3.....'.C...+jy..............,...............o6D.#?.......B._.......*...	_X...|............M...HN- 6i...}L....................#,...............o.T.=..........B._...:	...._X......|IN...&.;w%E.........P........................Z....................o.................B._..................r......z#......Wg.....P.......{{0...!....b#...................!>.X......C...ZT{....p.../..........................ra..............._.T.=.........B.?...............n0.......!,&.........(l...1.C .......O.............?8......,395$...(73/...$5...*....>...;..........(...............A................p.......)gM4!......~=...............`...@(D................<..................................B..............7..........>...........c@i.........=...=X......"I...Cr~Q...nb^bNeIfr...njYj^I1...UX........./V...@A .bPr....?z..................,.............../...1.............B._......'...l..........!......&.............k....H5z......3.....................E.../...'.%................99......%`c........W.........................ra.........................A=.........B........*........?.........w...}.......p8B...qRlh...w....[....../.
++..............+
++...Y.....................@i...................G.../......B.../L]C0...>......D\}...H.j....z.........>......7wz`.../'0.8...hb.......'
++......D!#3=CA...."A$...+...2.!.....E5...........ra..............._.T.=.........B.?...............IJ/6.P.....GT................`......g$q.............[......_.....................j.1<\................`:...)..........r+...4............_........~......B.?............=...|.........5Q.........	j.................b......_<C<X...............j......................................................xH.........C.......~RP.........QM..........ra..............._7T.=.........B.?.......<_........................;.....0......lk....~.........8.{........./.... ...S.B...H..........2`................... ..t..........B...o.X...........5...?.......&.........h...-............3...I.../....].$....(..............=P....................G.../......B.../L...........+.........................._...............F.....(..............0w.................*......_......B.../L....^HzV......HT...*I@-...R./............|.............lAT{..........ra....................*......_......B.../L.......6...?K...*......o.Z......_.............I.../?........P..................0w................x................B..........* A....O......A..._.......y...4...r@..........2.....................4............w"........._......B.../L....w.........bF....P*...
++......u...L.............v....P>.............0w.............w.T.............B.../L...............tLl}$.....................;s...N......9................D.(.J..............0w.............w2T.............B.../L].........$......1...|....~........'.........P......y`6@h..........ra...................x
++...............B..........*....................'....................J.............1......k...................W.j...x.....................S...4............w*........._......B.../L]...>....../...........,P................x............4......@...}......j...........ra................w.T.............B.../L]...U..................`...c...?~./......_N......m..................ra................w:T.............B.../L].........<..........................#...Q....>.{.............7.............1....Q@........Gnjn~QeqIbIiq...!D...h.W.......5a...$...Q..........ra..................x&T.=.........B.?.....................Nq:Q...W.......J................4...<.........^.....................O|p...cHp|...k....P....5.y.............3..................ra......................8z..........B.?.........KD_.......T.A...%T...............~...`q..X......<E\.......%.......+......+...d...*.$.........@m .......~....00...0.............:1;.....=.......N?s.............&................+.......I_.......@(D=P;..............s...4...............\(.=>......B................I.........P...a.........@|l<Dv|X)$*d...........A......G.......Px......=3.........
++@.........11...Q..................X8................x.....z..........B.....:R.......l:......N......??.............g..................................G...................8z..........B.....:............|....................qQ~......2......6i...D`...;...40r`...Q.............$...(51E!91'G!;....X.)(....Z.........+......Bu).......................@i...............R(.=.........B.?.......^{......vf...-Q..........b..........y............	....f.......4+ ....R....Y.....8...
++....t........=Q............_Z....ZQ.................|H...BT...'q.......T.70N..............r`..................2...8z..........B.?...:......6...p.........v`c...B....&7...{.......K..........g....+)l .............(............(.f4I4...............b......j...........ra..................r...8z..........B.?.........;......s8fMT...;.............>.........1p...6yh{......^,.../?)+5...$..........UV<...I.l*..................	-.......................................
++...8z..........B.?......3...{.........bkNT...%2A-...RG'........................%..................................................w%........._......B.../L]...7......2XE\y..........J...M........................%...$............\~.....D...p.......T....Z.......................................*...8z..........B.?...............t..........qR...h......<	....)...~.......................x%p..../T..."..........................................j...8z..........B.?......7.........&r.........f.......J9.......~...U$..._ZfNj|2......*IE........W...M.........!&T...........ra......................8z..........B.?.............3xH\...1C............m/.............	?........@....... ...%..........8.........!jH!q......(.........h.........................................\.............',...2s...d 4.........R
++@....7.b....3^...v...............0.........O........8.......b....o2:.....@jA.............D....Y...@...	..B...........B...@f...$......%g......Ka..........R....G(.......A7..........B......A8...........r.........@......S...............:....zz.......BO...0u.............@...>....Fs1..................Zq....H....*.n......208N..........&....@9.....@.......=.........E........!.q................-...L@,.........`.......@.@.... ....b.........]p{@F.B..[	...;4..............`....+......a..........&.................KX]...4...X.................Ai................|.........................................Sb......!...................8...............
++:x......d.+T..............M.........BO......f.......BO... {...................b... zz.......BO...0u03v......`.......<......	b.3.. "...j...t
++...Y.......@....o(n.........@O...@-`P.......}.......P
++.............0w............................b.....q.....@qIbrvqF~I|ANF|qfU*D.N.... .....................n.......t4L.......b...8........................I...........+......c.....q........}....jZNbz1D.J.........vD........E...X......
++** Stackshot Succeeded ** Bytes Traced 5401 (Uncompressed 15280) **
++
++== END OF LOG ==
++log: 36864 bytes written to klog (8000000000000007), read back not tried (0)
++resetting ...
++
++/************************************/
++/*          No kernel logs          */
+diff --git a/boot-info/first-boot-2026-12-11-husky-hello.txt b/boot-info/first-boot-2026-12-11-husky-hello.txt
+index 1e971e0..881047a 100644
+--- a/boot-info/first-boot-2026-12-11-husky-hello.txt
++++ b/boot-info/first-boot-2026-12-11-husky-hello.txt
+@@ -25,3 +25,13 @@ timings from the video's start, `fastboot boot` a few seconds before):
+ So on a Pixel 8 Pro: Google's bootloader takes the image (header 4, LZ4, 64 MiB), U-Boot runs with zuma-husky.dts
+ (12 GB, six banks), DECON0's trigger unmasked shows U-Boot's console on the hk3 panel, the loader starts the kernel,
+ XNU boots to user space and runs process 1.
++
++THE SAME RUN WITH ITS LOG (2026-12-11, the same phone updated to Android 17, CP4A.261205.008.B2, bootloader
++ripcurrent-17.0-16433839, which keeps its log: console-ramoops-0, devices/husky/pull-log.sh): every line in
++first-boot-2026-12-11-husky-hello-log.txt (the ECID taken out). U-Boot: DECON0 unmasked, both watchdogs stopped, cl0 kept
++as the net; the loader: "display 1344 x 2992 at fac00000", "platform akita", "largest free block 880000000 size
++27c000000" (the window kept to 6 GB), "jumping to 8834424a8"; the kernel: "MiniIOMobileFramebuffer: display 1125x2436 on a
++panel of 1344x2992 (5376 bytes per row)", bsd_init done at 29.15 s, "load_init_program: attempting to load /sbin/launchd",
++"pid 1 exited -- no exit reason available -- (signal 0, exit 0)" (hello's own exit, after its line on the console),
++"panic(...): initproc failed to start", "kernel returned: log at 883bdc9c0, 22090 bytes". The loader's klog writes are
++refused by U-Boot, as meant (8000000000000007).
+-- 
+2.45.1.windows.1
+

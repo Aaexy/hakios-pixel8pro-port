@@ -1,0 +1,617 @@
+diff --git a/userland/src/inject_sb.c b/userland/src/inject_sb.c
+index 40d060c..472b1be 100644
+--- a/userland/src/inject_sb.c
++++ b/userland/src/inject_sb.c
+@@ -2951,6 +2951,343 @@ void hakios_cube_start(void);           /* src/inject_cube.m */
+ void hakios_taps_start(void);           /* src/inject_cube.m: show_taps=1, the fingers drawn on the screen */
+ void hakios_debug_start(void);          /* src/inject_cube.m */
+ 
++/*
++ * Boot-arg kb_diag=1 (2026-12-12, the Pixel 8 Pro at 1344 x 2991, 448 x 997 points: the keyboard's ".?123" key does
++ * nothing there, the other keys work, and the touches reach the screen where the finger is): where UIKit puts each
++ * touch that begins or ends (in the window's points, the window and the view it hit-tested) and what the keyboard's
++ * layout takes for the key under it -- -[UIKeyboardLayoutStar keyHitTest...:], the key's name and frame -- with the
++ * keyplane's name. Only said, nothing changed.
++ */
++static void (*original_window_send_event)(id, SEL, id);
++static id (*original_key_hit_test)(id, SEL, CGPoint);
++static id (*original_key_hit_containing)(id, SEL, CGPoint);
++static id (*original_key_hit_closest)(id, SEL, CGPoint);
++static unsigned kb_said;
++static bool kb_dumped;
++static void kb_dump(id layout);
++
++static const char *
++kb_string(id object, const char *selector)
++{
++	id value = object != nil && class_respondsToSelector(object_getClass(object), sel_registerName(selector)) ?
++	    ((id (*)(id, SEL))objc_msgSend)(object, sel_registerName(selector)) : nil;
++
++	return value != nil ? ((const char *(*)(id, SEL))objc_msgSend)(value, sel_registerName("UTF8String")) : "-";
++}
++
++static CGRect
++kb_frame(id object)
++{
++	return object != nil && class_respondsToSelector(object_getClass(object), sel_registerName("frame")) ?
++	    ((CGRect (*)(id, SEL))objc_msgSend)(object, sel_registerName("frame")) : CGRectZero;
++}
++
++static void
++kb_say_key(const char *how, id layout, CGPoint point, id key)
++{
++	CGRect f = kb_frame(key), l = kb_frame(layout);
++	id keyplane = class_respondsToSelector(object_getClass(layout), sel_registerName("keyplane")) ?
++	    ((id (*)(id, SEL))objc_msgSend)(layout, sel_registerName("keyplane")) : nil;
++
++	if (!kb_dumped && strcmp(kb_string(key, "name"), "More-Key") == 0) {
++		kb_dump(layout);
++	}
++	if (kb_said++ < 400) {
++		say("hakios: kb: %s (%.1f, %.1f): key \"%s\" at (%.1f, %.1f) %.1f x %.1f; the layout %.1f x %.1f at (%.1f, %.1f), keyplane \"%s\"\n",
++		    how, point.x, point.y, kb_string(key, "name"), f.origin.x, f.origin.y, f.size.width, f.size.height,
++		    l.size.width, l.size.height, l.origin.x, l.origin.y, kb_string(keyplane, "name"));
++	}
++}
++
++static id
++kb_key_hit_test(id self, SEL cmd, CGPoint point)
++{
++	id key = original_key_hit_test(self, cmd, point);
++
++	kb_say_key("keyHitTest", self, point, key);
++	return key;
++}
++
++static id
++kb_key_hit_containing(id self, SEL cmd, CGPoint point)
++{
++	id key = original_key_hit_containing(self, cmd, point);
++
++	kb_say_key("keyHitTestContainingPoint", self, point, key);
++	return key;
++}
++
++static id
++kb_key_hit_closest(id self, SEL cmd, CGPoint point)
++{
++	id key = original_key_hit_closest(self, cmd, point);
++
++	kb_say_key("keyHitTestClosestToPoint", self, point, key);
++	return key;
++}
++
++static void
++kb_window_send_event(id self, SEL cmd, id event)
++{
++	if (event != nil && ((long (*)(id, SEL))objc_msgSend)(event, sel_registerName("type")) == 0 && kb_said < 400) {
++		id touches = ((id (*)(id, SEL))objc_msgSend)(event, sel_registerName("allTouches"));
++		id all = touches != nil ? ((id (*)(id, SEL))objc_msgSend)(touches, sel_registerName("allObjects")) : nil;
++		unsigned long n = all != nil ? ((unsigned long (*)(id, SEL))objc_msgSend)(all, sel_registerName("count")) : 0;
++
++		for (unsigned long i = 0; i < n && i < 4; i++) {
++			id touch = ((id (*)(id, SEL, unsigned long))objc_msgSend)(all, sel_registerName("objectAtIndex:"), i);
++			long phase = ((long (*)(id, SEL))objc_msgSend)(touch, sel_registerName("phase"));
++
++			if (phase == 0 || phase == 3 || phase == 4) {
++				CGPoint at = ((CGPoint (*)(id, SEL, id))objc_msgSend)(touch, sel_registerName("locationInView:"), nil);
++				id view = ((id (*)(id, SEL))objc_msgSend)(touch, sel_registerName("view"));
++				id window = ((id (*)(id, SEL))objc_msgSend)(touch, sel_registerName("window"));
++				CGRect w = kb_frame(window);
++
++				kb_said++;
++				say("hakios: kb: touch %s at (%.1f, %.1f) in %s (%.0f x %.0f at %.0f, %.0f; sent to %s %p), the view %s %p\n",
++				    phase == 0 ? "began" : phase == 3 ? "ended" : "CANCELLED", at.x, at.y,
++				    window != nil ? class_getName(object_getClass(window)) : "no window", w.size.width, w.size.height,
++				    w.origin.x, w.origin.y, class_getName(object_getClass(self)), (void *)self,
++				    view != nil ? class_getName(object_getClass(view)) : "none", (void *)view);
++			}
++		}
++	}
++	original_window_send_event(self, cmd, event);
++}
++
++static void (*original_set_keyplane_name)(id, SEL, id);
++static id (*original_keyplane_for_key)(id, SEL, id);
++static id (*original_keyplane_named)(id, SEL, id);
++
++static const char *
++kb_name_of(id object)
++{
++	if (object == nil) {
++		return "nil";
++	}
++	if (class_respondsToSelector(object_getClass(object), sel_registerName("UTF8String"))) {
++		return ((const char *(*)(id, SEL))objc_msgSend)(object, sel_registerName("UTF8String"));
++	}
++	return kb_string(object, "name");
++}
++
++/* the keyboard's keyplanes, once: what a key can switch to */
++static void
++kb_dump(id layout)
++{
++	id keyboard = class_respondsToSelector(object_getClass(layout), sel_registerName("keyboard")) ?
++	    ((id (*)(id, SEL))objc_msgSend)(layout, sel_registerName("keyboard")) : nil;
++	id subtrees = keyboard != nil && class_respondsToSelector(object_getClass(keyboard), sel_registerName("subtrees")) ?
++	    ((id (*)(id, SEL))objc_msgSend)(keyboard, sel_registerName("subtrees")) : nil;
++	unsigned long n = subtrees != nil ? ((unsigned long (*)(id, SEL))objc_msgSend)(subtrees, sel_registerName("count")) : 0;
++
++	kb_dumped = true;
++	say("hakios: kb: the keyboard \"%s\" (%s), %lu keyplanes:\n", kb_string(keyboard, "name"),
++	    keyboard != nil ? class_getName(object_getClass(keyboard)) : "none", n);
++	for (unsigned long i = 0; i < n && i < 40; i++) {
++		say("hakios: kb:   keyplane \"%s\"\n",
++		    kb_string(((id (*)(id, SEL, unsigned long))objc_msgSend)(subtrees, sel_registerName("objectAtIndex:"), i), "name"));
++	}
++}
++
++/* the Objective-C method whose code holds ADDRESS, found among the classes of the image that holds it (frames' names) */
++static void
++kb_name_frame(unsigned i, uintptr_t address)
++{
++	Dl_info info;
++	unsigned count = 0;
++	const char **names;
++	uintptr_t best = 0;
++	const char *best_class = "?", *best_selector = "?";
++	char kind = '?';
++
++	if (dladdr((const void *)address, &info) == 0 || info.dli_fname == NULL) {
++		say("hakios: kb:   #%u %#lx\n", i, (unsigned long)address);
++		return;
++	}
++	names = objc_copyClassNamesForImage(info.dli_fname, &count);
++	for (unsigned c = 0; names != NULL && c < count; c++) {
++		Class cls = objc_getClass(names[c]);
++
++		for (int meta = 0; cls != NULL && meta < 2; meta++) {
++			unsigned n = 0;
++			Method *methods = class_copyMethodList(meta ? object_getClass(cls) : cls, &n);
++
++			for (unsigned m = 0; m < n; m++) {
++				uintptr_t imp = (uintptr_t)method_getImplementation(methods[m]);
++
++				if (imp <= address && imp > best) {
++					best = imp;
++					best_class = names[c];
++					best_selector = sel_getName(method_getName(methods[m]));
++					kind = meta ? '+' : '-';
++				}
++			}
++			free(methods);
++		}
++	}
++	free(names);
++	if (info.dli_saddr != NULL && (uintptr_t)info.dli_saddr > best) {
++		say("hakios: kb:   #%u %s: %s+%#lx\n", i, strrchr(info.dli_fname, '/') ? strrchr(info.dli_fname, '/') + 1 : info.dli_fname,
++		    info.dli_sname ? info.dli_sname : "?", (unsigned long)(address - (uintptr_t)info.dli_saddr));
++	} else {
++		say("hakios: kb:   #%u %s: %c[%s %s]+%#lx\n", i, strrchr(info.dli_fname, '/') ? strrchr(info.dli_fname, '/') + 1 : info.dli_fname,
++		    kind, best_class, best_selector, (unsigned long)(address - best));
++	}
++}
++
++static unsigned kb_stacks;
++
++static void
++kb_set_keyplane_name(id self, SEL cmd, id name)
++{
++	if (kb_stacks < 3 && strcmp(kb_string(self, "keyplaneName"), "numbers-and-punctuation") == 0) {
++		void *frames[24];
++		int n = backtrace(frames, 24);
++
++		kb_stacks++;
++		say("hakios: kb: the keyplane taken back from \"numbers-and-punctuation\" to \"%s\" by:\n", kb_name_of(name));
++		for (int f = 1; f < n; f++) {
++			kb_name_frame((unsigned)f, (uintptr_t)frames[f]);
++		}
++	}
++	say("hakios: kb: setKeyplaneName: \"%s\" (was \"%s\")\n", kb_name_of(name), kb_string(self, "keyplaneName"));
++	original_set_keyplane_name(self, cmd, name);
++	say("hakios: kb: setKeyplaneName: now \"%s\", the keyplane \"%s\"\n", kb_string(self, "keyplaneName"),
++	    kb_string(class_respondsToSelector(object_getClass(self), sel_registerName("keyplane")) ?
++	    ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("keyplane")) : nil, "name"));
++}
++
++static id
++kb_keyplane_for_key(id self, SEL cmd, id key)
++{
++	id plane = original_keyplane_for_key(self, cmd, key);
++
++	say("hakios: kb: keyplaneForKey: \"%s\" -> \"%s\"\n", kb_string(key, "name"), plane != nil ? kb_name_of(plane) : "nil");
++	if (!kb_dumped) {
++		kb_dump(self);
++	}
++	return plane;
++}
++
++static id
++kb_keyplane_named(id self, SEL cmd, id name)
++{
++	id plane = original_keyplane_named(self, cmd, name);
++
++	say("hakios: kb: keyplaneNamed: \"%s\" -> %s\n", kb_name_of(name), plane != nil ? kb_name_of(plane) : "nil");
++	return plane;
++}
++
++static void (*original_impl_set_frame)(id, SEL, CGRect);
++static void (*original_show_keyboard)(id, SEL, id, id, id, id, id, BOOL);
++static void (*original_update_layout_if)(id, SEL);
++static unsigned kb_sizes_said;
++
++/* +[UIKeyboardImpl SELECTOR](1): a size UIKit works out for a portrait keyboard, if it has that method */
++static void
++kb_say_class_size(const char *selector)
++{
++	Class impl = objc_getClass("UIKeyboardImpl");
++	SEL sel = sel_registerName(selector);
++
++	if (impl != NULL && class_respondsToSelector(object_getClass(impl), sel)) {
++		CGSize size = ((CGSize (*)(id, SEL, long))objc_msgSend)((id)impl, sel, 1);
++
++		say("hakios: kb:   +[UIKeyboardImpl %s 1] = %.1f x %.1f\n", selector, size.width, size.height);
++	}
++}
++
++static double
++kb_double(id object, const char *selector)
++{
++	return object != nil && class_respondsToSelector(object_getClass(object), sel_registerName(selector)) ?
++	    ((double (*)(id, SEL))objc_msgSend)(object, sel_registerName(selector)) : -1;
++}
++
++static void
++kb_impl_set_frame(id self, SEL cmd, CGRect frame)
++{
++	CGRect was = kb_frame(self);
++
++	if (kb_sizes_said++ < 60) {
++		say("hakios: kb: -[UIKeyboardImpl setFrame:] (%.1f, %.1f) %.1f x %.1f, was (%.1f, %.1f) %.1f x %.1f\n", frame.origin.x,
++		    frame.origin.y, frame.size.width, frame.size.height, was.origin.x, was.origin.y, was.size.width, was.size.height);
++		kb_say_class_size("defaultSizeForInterfaceOrientation:");
++		kb_say_class_size("keyboardSizeForInterfaceOrientation:");
++		kb_say_class_size("sizeForInterfaceOrientation:");
++	}
++	original_impl_set_frame(self, cmd, frame);
++}
++
++static void
++kb_update_layout_if(id self, SEL cmd)
++{
++	CGRect f = kb_frame(self);
++
++	if (kb_sizes_said++ < 60) {
++		say("hakios: kb: -[UIKeyboardImpl updateLayoutIfNecessary]: the frame %.1f x %.1f\n", f.size.width, f.size.height);
++	}
++	original_update_layout_if(self, cmd);
++}
++
++static void
++kb_show_keyboard(id self, SEL cmd, id mode, id render, id input, id screen, id split, BOOL reload)
++{
++	if (kb_sizes_said++ < 60) {
++		id d = screen != nil ? ((id (*)(id, SEL))objc_msgSend)(screen, sel_registerName("description")) : nil;
++
++		say("hakios: kb: showKeyboard... reload %d: screen traits %s; keyboardWidth %.1f, keyboardBarHeight %.1f, "
++		    "isKeyboardMinorEdgeWidth %d\n", reload, kb_name_of(d), kb_double(screen, "keyboardWidth"),
++		    kb_double(screen, "keyboardBarHeight"), screen != nil && class_respondsToSelector(object_getClass(screen),
++		    sel_registerName("isKeyboardMinorEdgeWidth")) ? ((BOOL (*)(id, SEL))objc_msgSend)(screen,
++		    sel_registerName("isKeyboardMinorEdgeWidth")) : -1);
++	}
++	original_show_keyboard(self, cmd, mode, render, input, screen, split, reload);
++	if (kb_sizes_said < 60) {
++		CGRect l = kb_frame(self);
++
++		say("hakios: kb: showKeyboard... done: the layout %.1f x %.1f, keyplane \"%s\"\n", l.size.width, l.size.height,
++		    kb_string(self, "keyplaneName"));
++	}
++}
++
++static IMP
++kb_hook(const char *class_name, const char *selector, IMP replacement)
++{
++	Class cls = objc_getClass(class_name);
++	Method method = cls != NULL ? class_getInstanceMethod(cls, sel_registerName(selector)) : NULL;
++
++	say("hakios: kb: -[%s %s]: %s%s\n", class_name, selector, method != NULL ? "watched, encoding " : "not found",
++	    method != NULL ? method_getTypeEncoding(method) : "");
++	return method != NULL ? method_setImplementation(method, replacement) : NULL;
++}
++
++static void
++keyboard_diag(void)
++{
++	char arguments[1024] = "";
++	size_t size = sizeof(arguments) - 1;
++
++	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) != 0 || strstr(arguments, "kb_diag=1") == NULL) {
++		return;
++	}
++	original_window_send_event = (void (*)(id, SEL, id))kb_hook("UIWindow", "sendEvent:", (IMP)kb_window_send_event);
++	original_key_hit_test = (id (*)(id, SEL, CGPoint))kb_hook("UIKeyboardLayoutStar", "keyHitTest:", (IMP)kb_key_hit_test);
++	original_key_hit_containing = (id (*)(id, SEL, CGPoint))kb_hook("UIKeyboardLayoutStar", "keyHitTestContainingPoint:",
++	    (IMP)kb_key_hit_containing);
++	original_key_hit_closest = (id (*)(id, SEL, CGPoint))kb_hook("UIKeyboardLayoutStar", "keyHitTestClosestToPoint:",
++	    (IMP)kb_key_hit_closest);
++	original_set_keyplane_name = (void (*)(id, SEL, id))kb_hook("UIKeyboardLayoutStar", "setKeyplaneName:", (IMP)kb_set_keyplane_name);
++	original_keyplane_for_key = (id (*)(id, SEL, id))kb_hook("UIKeyboardLayoutStar", "keyplaneForKey:", (IMP)kb_keyplane_for_key);
++	original_keyplane_named = (id (*)(id, SEL, id))kb_hook("UIKeyboardLayoutStar", "keyplaneNamed:", (IMP)kb_keyplane_named);
++	original_impl_set_frame = (void (*)(id, SEL, CGRect))kb_hook("UIKeyboardImpl", "setFrame:", (IMP)kb_impl_set_frame);
++	original_update_layout_if = (void (*)(id, SEL))kb_hook("UIKeyboardImpl", "updateLayoutIfNecessary", (IMP)kb_update_layout_if);
++	original_show_keyboard = (void (*)(id, SEL, id, id, id, id, id, BOOL))kb_hook("UIKeyboardLayoutStar",
++	    "showKeyboardWithInputMode:renderConfig:inputTraits:screenTraits:splitTraits:reload:", (IMP)kb_show_keyboard);
++}
++
+ __attribute__((constructor))
+ static void
+ hakios_springboard_init(void)
+@@ -3002,6 +3339,7 @@ hakios_springboard_init(void)
+ 	    "_setSetupRequiredReason:", AT(0x1c4cdd3a4UL, 0x1c5aa608cUL, 0x1c99f4e40UL), (IMP)set_setup_required_reason);
+ 	snapshot_format = replace_method_of_kind('+', "XBApplicationSnapshotManifestImpl", "_outputFormatForSnapshot:",
+ 	    AT(0x1f1c91480UL, 0x1f287f320UL, 0x1f877731cUL), (IMP)snapshot_output_format);
++	keyboard_diag();
+ 	plain_vibrancy();
+ 	no_buddy();
+ 	telephony_quiet();
+diff --git a/xnu/hakios.patch b/xnu/hakios.patch
+index 11df9a0..9ab1803 100644
+--- a/xnu/hakios.patch
++++ b/xnu/hakios.patch
+@@ -583,7 +583,7 @@ index 95192dd62449..b00da803b5b4 100644
+  
+  	/*
+ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+-index 1d71c66629fb..e040aab43375 100644
++index 1d71c66629fb..5d408292153a 100644
+ --- a/bsd/kern/kern_exec.c
+ +++ b/bsd/kern/kern_exec.c
+ @@ -1157,6 +1157,9 @@ SYSCTL_PROC(_vm, OID_AUTO, shared_region_control,
+@@ -849,7 +849,7 @@ index 1d71c66629fb..e040aab43375 100644
+  
+  	/* flag exec has occurred, notify only if it has not failed due to FP Key error */
+  	if (exec_done && ((p->p_lflag & P_LTERM_DECRYPTFAIL) == 0)) {
+-@@ -5586,10 +5711,77 @@ bad:
++@@ -5586,10 +5711,89 @@ bad:
+   * Note:	The argument and environment vectors are user space pointers
+   *		to arrays of user space pointers.
+   */
+@@ -862,6 +862,10 @@ index 1d71c66629fb..e040aab43375 100644
+ + * our window-server library and the tweak loader. launchd refuses to pass DYLD_ variables
+ + * from a job description, which is why the kernel adds this one. Set once by our init (from
+ + * etc/inject.conf) before it hands over to launchd.
+++ *
+++ * (2026-12-12) The NAME "*.app" stands for every program whose path has ".app/" in it: the applications, their
+++ * extensions and SpringBoard -- for a library every application needs (libhakios.kb.dylib: UIKit's keyboard on a
+++ * screen size it does not know).
+ + */
+ +/* 4 KB (11-20): 512 was too small -- the default list is ~460 bytes, and one more line (INJECT_LOG) made init's write
+ + * fail with EINVAL, so NOTHING was inserted: backboardd without our library, the boot logo for ever. init reads 4 KB. */
+@@ -905,6 +909,14 @@ index 1d71c66629fb..e040aab43375 100644
+ +			    strncmp(word, name, namelen) == 0) {
+ +				matched = true;         /* this group names this program; its library is added once */
+ +			}
+++			/* "*.app": any program inside an application's bundle (exec_save_path put its path first in
+++			 * ip_strings, after "executable_path="), its extensions (.appex) included -- leaving those out was
+++			 * tried and changed nothing: the wallpaper's extension misses its check-in as often either way in the
+++			 * first minutes after a boot (2026-12-12) */
+++			if (!matched && (size_t)(p - word) == 5 && strncmp(word, "*.app", 5) == 0 && liblen != 0 &&
+++			    imgp->ip_strings != NULL && strnstr(imgp->ip_strings, ".app/", MAXPATHLEN + 16) != NULL) {
+++				matched = true;
+++			}
+ +		}
+ +		if (matched && liblen != 0 && used + 1 + liblen < size) {
+ +			if (any) {
+@@ -927,7 +939,7 @@ index 1d71c66629fb..e040aab43375 100644
+  	int error = 0;
+  	int     ptr_size = (imgp->ip_flags & IMGPF_WAS_64BIT_ADDR) ? 8 : 4;
+  	int new_ptr_size = (imgp->ip_flags & IMGPF_IS_64BIT_ADDR) ? 8 : 4;
+-@@ -5759,6 +5951,33 @@ exec_extract_strings(struct image_params *imgp)
++@@ -5759,6 +5963,33 @@ exec_extract_strings(struct image_params *imgp)
+  		imgp->ip_envc++;
+  	}
+  
+@@ -961,7 +973,7 @@ index 1d71c66629fb..e040aab43375 100644
+  	/* Save space for envv[] NULL terminator */
+  	if (imgp->ip_argspace < new_ptr_size) {
+  		error = E2BIG;
+-@@ -6636,7 +6855,23 @@ handle_mac_transition:
++@@ -6636,7 +6867,23 @@ handle_mac_transition:
+  	}
+  
+  	/* Update the process' identity version and set the security token */
+@@ -986,7 +998,7 @@ index 1d71c66629fb..e040aab43375 100644
+  	task_set_uniqueid(task);
+  	set_security_token_task_internal(p, task);
+  
+-@@ -7538,6 +7773,11 @@ process_signature(proc_t p, struct image_params *imgp)
++@@ -7538,6 +7785,11 @@ process_signature(proc_t p, struct image_params *imgp)
+  	}
+  
+  done:
+diff --git a/userland/build.sh b/userland/build.sh
+index 43bf604..0d68ffe
+--- a/userland/build.sh
++++ b/userland/build.sh
+@@ -168,7 +168,8 @@ INJECT=${INJECT-"/redwood/lib/libhakios.dylib backboardd containermanagerd conta
+ /redwood/lib/libhakios.akd.dylib akd
+ /redwood/lib/libhakios.installd.dylib installd
+ /redwood/lib/libhakios.bt.dylib BlueTool bluetoothd
+-/redwood/lib/libhakios.tweaks.dylib Preferences"}
++/redwood/lib/libhakios.tweaks.dylib Preferences
++/redwood/lib/libhakios.kb.dylib *.app"}
+ # INJECT_LOG="wifid ...": those jobs are started with libhakios.log.dylib as well (their os_log lines on the console)
+ [ -n "$INJECT_LOG" ] && INJECT="$INJECT
+ /redwood/lib/libhakios.log.dylib $INJECT_LOG"
+@@ -320,6 +321,10 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
+ 		# ... and inside an application, to say what killed it (src/inject_app.c)
+ 		$DYN -dynamiclib -install_name /redwood/lib/libhakios.app.dylib -lobjc \
+ 			-o obj/libhakios.app.dylib src/inject_app.c
++		# ... and in every application (the kernel's "*.app"): the keyboard's width on a screen size UIKit does not
++		# know (src/inject_kb.c)
++		$DYN -dynamiclib -install_name /redwood/lib/libhakios.kb.dylib -lobjc \
++			-o obj/libhakios.kb.dylib src/inject_kb.c
+ 		# MetalTest.app: Metal's features one full screen at a time (src/MetalTest/main.m). In the image under
+ 		# share/system-apps (the next build's: see there), which lsreg (a line of the job file) tells LaunchServices about
+ 		rm -rf obj/MetalTest.app && mkdir -p obj/MetalTest.app &&
+@@ -510,6 +515,7 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
+ 	rm -f root/lib/libhakios.log.dylib
+ 	[ -n "$INJECT_LOG" ] && [ -f obj/libhakios.log.dylib ] && cp obj/libhakios.log.dylib root/lib/
+ 	[ -f obj/libhakios.app.dylib ] && cp obj/libhakios.app.dylib root/lib/
++	[ -f obj/libhakios.kb.dylib ] && cp obj/libhakios.kb.dylib root/lib/
+ 	[ -f obj/libhakios.lockdown.dylib ] && cp obj/libhakios.lockdown.dylib root/lib/
+ 	[ -f obj/libhakios.akd.dylib ] && cp obj/libhakios.akd.dylib root/lib/
+ 	[ -f obj/libhakios.installd.dylib ] && cp obj/libhakios.installd.dylib root/lib/
+diff --git a/userland/src/inject_kb.c b/userland/src/inject_kb.c
+new file mode 100644
+index 0000000..5180902
+--- /dev/null
++++ b/userland/src/inject_kb.c
+@@ -0,0 +1,147 @@
++/*
++ * libhakios.kb.dylib: UIKit's keyboard on a screen size it does not know (2026-12-12, the Pixel 8 Pro full screen,
++ * 448 x 997 points). The kernel puts it in every program inside an application's bundle (etc/inject.conf: "*.app").
++ *
++ * +[UIKeyboardImpl defaultSizeForInterfaceOrientation:] takes its width from a table of Apple's screens; for any
++ * other it says 414 (the width of the 6.5-inch phones), while the screen traits the keyboard is laid out with say the
++ * screen's own (448). The keyboard then goes back and forth between the two: each frame of the other width makes
++ * -[UIKeyboardImpl updateLayoutIfNecessary] lay it out again, from its first keyplane -- the keyboard moves 17 points
++ * at the first key, and ".?123" leads straight back to the letters (setToInitialKeyplane, from the keyplane change's
++ * own setFrame:). Here the width in portrait is the screen's (the boot-args' fbwidth / fbscale); on a screen UIKit knows, the two are the same and
++ * nothing changes.
++ */
++#include <CoreGraphics/CoreGraphics.h>
++#include <dispatch/dispatch.h>
++#include <objc/message.h>
++#include <objc/runtime.h>
++#include <fcntl.h>
++#include <stdarg.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <sys/sysctl.h>
++
++#define SIZE_ENCODING "{CGSize=dd}24@0:8q16"
++#define PORTRAIT(o) ((o) == 1 || (o) == 2)
++
++static CGSize (*original_default)(id, SEL, long);
++static CGSize (*original_keyboard)(id, SEL, long);
++static CGSize (*original_size)(id, SEL, long);
++static bool hooked, said;
++
++static void
++say(const char *format, ...)
++{
++	char line[300];
++	va_list ap;
++	int n, fd = open("/dev/console", O_WRONLY | O_NOCTTY);
++
++	if (fd < 0) {
++		return;
++	}
++	va_start(ap, format);
++	n = vsnprintf(line, sizeof(line), format, ap);
++	va_end(ap);
++	(void)write(fd, line, n > 0 && n < (int)sizeof(line) ? (size_t)n : 0);
++	close(fd);
++}
++
++/*
++ * The screen's width in points, portrait: the boot-args' fbwidth over fbscale (MiniIOMobileFramebuffer's size), read
++ * once; 0 without them. Not from UIScreen: these class methods are called early and off the main thread too, where
++ * +[UIScreen mainScreen] can trap (most likely what stopped SpringBoard with a SIGTRAP on 2026-12-12).
++ */
++static double
++screen_width(void)
++{
++	static double width = -1;
++
++	if (width < 0) {
++		char args[1024] = "";
++		size_t size = sizeof(args) - 1;
++		const char *w, *k;
++
++		width = 0;
++		if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && (w = strstr(args, "fbwidth=")) != NULL &&
++		    (k = strstr(args, "fbscale=")) != NULL && atoi(k + 8) > 0) {
++			width = (double)atoi(w + 8) / atoi(k + 8);
++		}
++	}
++	return width;
++}
++
++static CGSize
++corrected(const char *what, CGSize size, long orientation)
++{
++	double width;
++
++	if (!PORTRAIT(orientation) || (width = screen_width()) <= 0 || size.width <= 0 || size.width == width) {
++		return size;
++	}
++	if (!said) {
++		said = true;
++		say("hakios: kb: %s: +[UIKeyboardImpl %s] says %.0f x %.0f in portrait, the screen is %.0f wide: %.0f taken\n",
++		    getprogname(), what, size.width, size.height, width, width);
++	}
++	size.width = width;
++	return size;
++}
++
++static CGSize
++default_size(id self, SEL cmd, long orientation)
++{
++	return corrected("defaultSizeForInterfaceOrientation:", original_default(self, cmd, orientation), orientation);
++}
++
++static CGSize
++keyboard_size(id self, SEL cmd, long orientation)
++{
++	return corrected("keyboardSizeForInterfaceOrientation:", original_keyboard(self, cmd, orientation), orientation);
++}
++
++static CGSize
++plain_size(id self, SEL cmd, long orientation)
++{
++	return corrected("sizeForInterfaceOrientation:", original_size(self, cmd, orientation), orientation);
++}
++
++static IMP
++hook(Class meta, const char *selector, IMP replacement)
++{
++	Method method = class_getInstanceMethod(meta, sel_registerName(selector));
++
++	if (method == NULL || strcmp(method_getTypeEncoding(method), SIZE_ENCODING) != 0) {
++		say("hakios: kb: %s: +[UIKeyboardImpl %s] %s%s; left alone\n", getprogname(), selector,
++		    method ? "has the encoding " : "not found", method ? method_getTypeEncoding(method) : "");
++		return NULL;
++	}
++	return method_setImplementation(method, replacement);
++}
++
++/*
++ * From the main queue, once the program runs it: UIKit is in by then and no keyboard is up yet. (Not from
++ * objc_addLoadImageFunc: it calls back with the runtime's lock held, and objc_getClass takes it again -- a trap,
++ * SIGTRAP, in SpringBoard and identityservicesd, 2026-12-12.) A program without a main run loop never gets here.
++ */
++static void
++install(__unused void *context)
++{
++	Class impl = objc_getClass("UIKeyboardImpl");
++
++	if (hooked || impl == NULL || screen_width() <= 0) {
++		return;
++	}
++	hooked = true;
++	original_default = (CGSize (*)(id, SEL, long))hook(object_getClass(impl), "defaultSizeForInterfaceOrientation:", (IMP)default_size);
++	original_keyboard = (CGSize (*)(id, SEL, long))hook(object_getClass(impl), "keyboardSizeForInterfaceOrientation:", (IMP)keyboard_size);
++	original_size = (CGSize (*)(id, SEL, long))hook(object_getClass(impl), "sizeForInterfaceOrientation:", (IMP)plain_size);
++}
++
++__attribute__((constructor))
++static void
++kb_init(void)
++{
++	dispatch_async_f(dispatch_get_main_queue(), NULL, install);
++}

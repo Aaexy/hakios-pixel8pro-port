@@ -1,0 +1,51 @@
+From 23c64696dff5be4e61672db0eb117a48cd15b7d5 Mon Sep 17 00:00:00 2001
+From: husky-port <husky-port@localhost>
+Date: Sat, 12 Dec 2026 01:30:28 -0500
+Subject: [PATCH] hello: the clocks every 5 s, and 30 s of work in a long wait
+
+With hello_wait of 90 s or more, seconds 30 to 59 are spent in a loop, so a
+frequency governor (dvfs=1) has something to raise the clock for; the
+clusters clocks (kern.hakios.dvfs_mhz, dvfs_changes) are said with the
+temperature.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ userland/src/hello.c | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/userland/src/hello.c b/userland/src/hello.c
+index 79e3305..2baf8fc 100644
+--- a/userland/src/hello.c
++++ b/userland/src/hello.c
+@@ -170,10 +170,27 @@ start(void)
+ 	for (long second = 0, wait = wait_seconds(); second < wait; second++) {
+ 		long tv[2] = { 1, 0 };
+ 
+-		syscall6(SYS_select, 0, 0, 0, 0, (long)tv, 0);
++		/*
++		 * With a wait of 90 s or more, seconds 30 to 59 are spent working instead of sleeping (a loop of about a
++		 * second's worth on a slow clock), so that a frequency governor (dvfs=1) has something to raise the clock for.
++		 */
++		if (wait >= 90 && second >= 30 && second < 60) {
++			if (second == 30) {
++				put(fd, "hello: busy from now on for 30 s\n");
++			}
++			for (volatile unsigned long spin = 0; spin < 400000000UL; spin++) {
++			}
++			if (second == 59) {
++				put(fd, "hello: idle again\n");
++			}
++		} else {
++			syscall6(SYS_select, 0, 0, 0, 0, (long)tv, 0);
++		}
+ 		if (second % 5 == 4) {
+ 			show_int(fd, "kern.hakios.thermal_max_mc");
+ 			show_string(fd, "kern.hakios.thermal_hottest");
++			show_string(fd, "kern.hakios.dvfs_mhz");
++			show_int(fd, "kern.hakios.dvfs_changes");
+ 		}
+ 	}
+ 
+-- 
+2.43.0
+

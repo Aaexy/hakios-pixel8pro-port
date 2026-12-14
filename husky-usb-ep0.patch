@@ -1,0 +1,97 @@
+--- a/drivers/usb/hakios.akita_usb.c
++++ b/drivers/usb/hakios.akita_usb.c
+@@ -167,6 +167,8 @@
+ static uint8_t pending_address = 0xff;
+ 
+ static uint32_t seen_setups, seen_bulk_out, bulk_out_bytes, seen_events, start_result = 0xdead;
++static uint32_t conn_setups;            /* seen_setups at the last "connected" (ep0_watch) */
++static uint64_t conn_at;                /* when; 0: nothing to watch */
+ static uint32_t bulk_out_at_config;     /* seen_bulk_out when the host last configured the phone (usb_watchdog) */
+ static char serial[48] = "0000000000000000000000000000000000000000";
+ 
+@@ -238,6 +240,30 @@
+ 	ep0_setup_next();
+ }
+ 
++/*
++ * ep0 made ready for a SETUP again, whatever it was doing: a transfer still the controller's (its TRB's HWO) ended
++ * first. A bus reset in the middle of a request (13 Dec, run 40: Windows reset the phone some fifty times in an hour
++ * and a half; after one, six resets in a row came with "connected" and no SETUP, and the host gave up) leaves ep0 in its
++ * data or status stage with no SETUP TRB posted: every later SETUP is lost, and the phone is gone from the host.
++ */
++static void
++ep0_restart(const char *why)
++{
++	static unsigned said;
++
++	if (said++ < 20) {
++		printf("akita usb: ep0 made ready again (%s): state %d, TRBs OUT %#x IN %#x\n", why, ep0_state,
++		    trb_of(EP0_OUT)->ctrl, trb_of(EP0_IN)->ctrl);
++	}
++	for (unsigned ep = EP0_OUT; ep <= EP0_IN; ep++) {
++		if (trb_of(ep)->ctrl & TRB_HWO) {
++			ep_cmd(ep, CMD_ENDTRANSFER | CMD_FORCERM | CMD_PARAM(resource[ep]), 0, 0, 0);
++			trb_of(ep)->ctrl &= ~TRB_HWO;
++		}
++	}
++	ep0_setup_next();
++}
++
+ static void
+ config_ep(unsigned ep, uint32_t type, uint32_t mps, bool modify)
+ {
+@@ -675,6 +701,9 @@
+ 		printf("akita usb: bus reset\n");
+ 		bulk_disable();
+ 		wr(DCFG, rd(DCFG) & ~(0x7fu << 3));
++		if (ep0_state != EP0_SETUP || !(trb_of(EP0_OUT)->ctrl & TRB_HWO)) {
++			ep0_restart("a bus reset mid-request");
++		}
+ 		break;
+ 	case 2: {                               /* connection done: the speed is known */
+ 		uint32_t speed = DSTS_SPEED(rd(DSTS));
+@@ -683,6 +712,8 @@
+ 		    speed == 4 ? "super" : "some");
+ 		config_ep(EP0_OUT, 0, 64, true);
+ 		config_ep(EP0_IN, 0, 64, true);
++		conn_setups = seen_setups;
++		conn_at = mach_absolute_time();
+ 		break;
+ 	}
+ 	default:
+@@ -826,6 +857,27 @@
+ 	}
+ }
+ 
++/* a host that connected and has sent no SETUP for a second (it asks for the device descriptor within milliseconds):
++ * ep0 made ready again, once per connection */
++static void
++ep0_watch(uint64_t now)
++{
++	uint64_t second;
++
++	if (conn_at == 0) {
++		return;
++	}
++	if (seen_setups != conn_setups || bulk_on) {
++		conn_at = 0;
++		return;
++	}
++	nanoseconds_to_absolutetime(NSEC_PER_SEC, &second);
++	if (now - conn_at > second) {
++		conn_at = 0;
++		ep0_restart("connected, and no SETUP for a second");
++	}
++}
++
+ /* a fresh start of the controller, asked from elsewhere (the battery driver, when the cable comes back): done by the poll
+  * thread, which owns the controller */
+ static volatile int restart_asked;
+@@ -1010,6 +1062,7 @@
+ 		bool busy = poll_events();
+ 
+ 		usb_watchdog(mach_absolute_time());
++		ep0_watch(mach_absolute_time());
+ 
+ 		busy = tx_service() || busy;
+ 		busy = ptp_service() || busy;

@@ -1,0 +1,426 @@
+From 122674606bfc3046048d46340283e88c0cee0e68 Mon Sep 17 00:00:00 2001
+From: husky-port <husky-port@localhost>
+Date: Fri, 11 Dec 2026 19:45:24 -0500
+Subject: [PATCH] display: the Pixel 8 Pro's google-hk3 panel (1344 x 2992 /
+ 1008 x 2244)
+
+Untested on a phone; checked only for syntax. The panel's size is read from
+DPP0's RDMA_IMG_SIZE as the bootloader left it instead of being built in; the
+scan-out slots and copy buffers are laid out for that size (unchanged at
+1080 x 2400), slots 1-3 going to display_slots_at= when they do not fit below
+dss_log. hk3's refresh-rate sequence (HS, manual, 60/120 Hz) and brightness
+table (196-3307 to 1000 nits, HBM to 4095 / 1600 nits) from Google's
+panel-google-hk3.c. The U-Boot tree reserves the slots' range, to be checked
+against the phone's own map.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ configs/husky.config                          |   2 +-
+ drivers/display/hakios.akita_display.c        | 222 +++++++++++++++---
+ .../src/arm64/exynos/google/zuma-husky.dts    |  13 +
+ 3 files changed, 207 insertions(+), 30 deletions(-)
+
+diff --git a/configs/husky.config b/configs/husky.config
+index 072b3e0..6c2a50b 100755
+--- a/configs/husky.config
++++ b/configs/husky.config
+@@ -102,4 +102,4 @@ CONFIG_HAKIOS_AKITA_AMP=y
+ # fb_beat=0 (11-15): the framebuffer hands a frame to the display driver when the GPU is done with it, not on a beat of
+ # its own -- the display driver flips at the panel's real read end, so the beat only added up to a refresh on top: the
+ # same swipes showed a fifth more frames without it, an application's own Metal layer 100 frames a second for 87.
+-CONFIG_DEFAULTS="buttons=1 fuelgauge=1 usbmux=1 thermal=1 dvfs=1 mali_keep=1 metal=1 metal_plugin=../../../redwood/lib/HakiosMetal display_flip=1 metal_all=1 root_apfs=ufs_darwin var_hfs=ufs_darwin_data pcie=5 pcie_delay=10 aoc=3 amp=2 speaker=1 amp_gain=17 aocrec=1 fb_beat=0 cpuidle=1"
++CONFIG_DEFAULTS="display_slots_at=0xeb000000 buttons=1 fuelgauge=1 usbmux=1 thermal=1 dvfs=1 mali_keep=1 metal=1 metal_plugin=../../../redwood/lib/HakiosMetal display_flip=1 metal_all=1 root_apfs=ufs_darwin var_hfs=ufs_darwin_data pcie=5 pcie_delay=10 aoc=3 amp=2 speaker=1 amp_gain=17 aocrec=1 fb_beat=0 cpuidle=1"
+diff --git a/drivers/display/hakios.akita_display.c b/drivers/display/hakios.akita_display.c
+index 60ce7cf..6502987 100644
+--- a/drivers/display/hakios.akita_display.c
++++ b/drivers/display/hakios.akita_display.c
+@@ -1,7 +1,8 @@
+ /*
+  * The Pixel 8's display pipeline, as Google's bootloader leaves it (display_probe=1): a look before driving it.
+  *
+- * The panel (google-shoreline on the Pixel 8 -- the 8a's is google-ak3b --, 1080 x 2400, DSI command mode) is refreshed by DECON0 at every TE from what DPP0's DMA reads
++ * The panel (google-shoreline or google-bigsurf on the Pixel 8, google-hk3 on the Pixel 8 Pro -- the 8a's is google-ak3b --,
++ * 1080 x 2400, the Pro's 1344 x 2992 or 1008 x 2244 read from the hardware, DSI command mode) is refreshed by DECON0 at every TE from what DPP0's DMA reads
+  * (U-Boot's environment unmasks the trigger; MiniIOMobileFramebuffer draws into that buffer, 0xfac00000, by the
+  * processor). To flip between buffers, scale in the DPP and read iOS's surfaces directly, the registers that do it are
+  * read here first, nothing written: DECON0's main, window and window-control blocks, DPP0's DMA (RDMA) and DPP (scaler)
+@@ -78,9 +79,16 @@ akita_display_probe(__unused thread_call_param_t p0, __unused thread_call_param_
+  * dss_log_reserved@fd3f0000; the loader puts XNU elsewhere, at 0x9_xxxxxxxx); the DMA's addresses are 32-bit */
+ #define FB_FRONT        0xfac00000ULL
+ #define FB_BACK         0xfb800000ULL
+-#define FB_WIDTH        1080
+-#define FB_HEIGHT       2400
+-#define FB_BYTES        (FB_WIDTH * FB_HEIGHT * 4)
++#define FB_LIMIT        0xfd3e0000ULL    /* the free RAM's end, below dss_log_reserved@fd3f0000 */
++/*
++ * The panel's size (husky port): read from DPP0's RDMA_IMG_SIZE as Google's bootloader left it (display_geometry), not
++ * built in. The Pixel 8's panels are 1080 x 2400; the Pixel 8 Pro's google-hk3 is 1344 x 2992 (WQHD) or 1008 x 2244
++ * (FHD), whichever mode the bootloader set (panel-google-hk3.c's modes). 1080 x 2400 until it has been read.
++ */
++static uint32_t fb_width = 1080, fb_height = 2400;
++#define FB_WIDTH        fb_width
++#define FB_HEIGHT       fb_height
++#define FB_BYTES        ((uint64_t)FB_WIDTH * FB_HEIGHT * 4)
+ #define DECON0          0x19470000ULL
+ #define DPP0_RDMA       0x19900000ULL
+ #define TRIG_CON        0x030
+@@ -167,22 +175,37 @@ static uint32_t panel_on = 1, max_nits = 800;  /* display_panel=, display_max_ni
+  * kernel's command line (exynos_drm.panel_name=google-bigsurf.84a050 on the phone this port runs on; HakiOS's U-Boot
+  * prints it). panel_name=bigsurf (the default) or panel_name=shoreline. Their rate and brightness commands differ.
+  */
+-enum { PANEL_BIGSURF, PANEL_SHORELINE };
+-static int panel_kind = PANEL_BIGSURF;
++enum { PANEL_BIGSURF, PANEL_SHORELINE, PANEL_HK3 };
++static int panel_kind = PANEL_BIGSURF;     /* the Pixel 8 Pro's google-hk3 (Samsung) when the size says so (display_geometry) */
++static const char *const panel_names[] = { "bigsurf", "shoreline", "hk3" };
++/* the brightest the panel's HBM goes: 1400 nits on the Pixel 8's panels, 1600 on hk3 (hk3_brightness_capability) */
++static uint32_t hbm_top_nits(void) { return panel_kind == PANEL_HK3 ? 1600 : 1400; }
+ static uint32_t dimming = 1;                    /* display_dimming=0: the panel's smooth dimming not turned on */
+ static uint32_t health_on = 1;                 /* display_health=0: the error flags not read (a hang's suspect, 11-10) */
+ 
+ extern kern_return_t kernel_thread_start_priority(thread_continue_t continuation, void *parameter, integer_t priority,
+     thread_t *new_thread);
+ 
+-static const uint64_t buffer_phys[3] = { FB_FRONT, FB_BACK, FB_BACK + 0xa00000 };     /* the third: 0xfc200000 */
++static uint64_t buffer_phys[3] = { FB_FRONT, FB_BACK, FB_BACK + 0xa00000 };     /* the third: 0xfc200000 (1080 x 2400) */
+ /*
+  * The scan-out slots (zero copy, MiniIOMobileFramebuffer's fb_zc=1): the same free RAM cut into four pieces of
+  * 0x9f8000 bytes from 0xfac00000 -- room for 2400 rows of up to 4352 bytes each and a page, the last ending at 0xfd3e0000 below
+  * dss_log -- the first the framebuffer's own buffer, the others iOS's display surfaces, scanned out where they are.
+  */
+-#define SLOT_SIZE       0x9f8000ULL      /* (2400 rows of 4352 bytes and a page more: the picture starts on a page) */
+-#define SLOTS           4
++static uint64_t slot_size = 0x9f8000ULL;  /* (2400 rows of 4352 bytes and a page more: the picture starts on a page) */
++static uint64_t slot_phys[4];
++static uint32_t nslots;
++#define SLOT_SIZE       slot_size
++#define SLOTS           nslots
++/*
++ * The husky port's layout (display_geometry): a slot is the panel's rows, each rounded up to 64 bytes, a 4 KB page more,
++ * rounded up to 16 KB -- 0x9f8000 at 1080 x 2400, as before, and the four still fit from 0xfac00000 to FB_LIMIT. At
++ * 1344 x 2992 a slot is 0xf58000 and only two fit there: slots 1-3 then go to display_slots_at= (an address below 4 GB,
++ * which the U-Boot tree must reserve, no-map, and the phone's own tree must show free), else the driver keeps two slots
++ * and two buffers. The scan-out area is then up to two runs of slots: region_base/region_end.
++ */
++static uint64_t slots_at;
++static uint64_t region_base[2], region_end[2];
+ #define RDMA_SRC_WIDTH_REG 0x010              /* the source's width in pixels: its row stride */
+ static volatile uint64_t scan_phys;            /* a slot queued to be scanned out (0: none) ... */
+ static volatile uint32_t scan_stride;          /* ... and its rows' bytes */
+@@ -270,11 +293,87 @@ static uint32_t vs_on = 1;                      /* vsync_clock=0: the vsync cloc
+ static uint32_t display_tl;                     /* display_tl=1: a "tl: d" line per switch (flip_pending) */
+ static uint32_t one_a_refresh = 1;              /* flip_one=0: two switches in one gap allowed (see do_switch) */
+ 
++/* PHYS .. PHYS + BYTES inside one run of scan-out slots */
++static bool
++in_slots(uint64_t phys, uint64_t bytes)
++{
++	for (int r = 0; r < 2; r++) {
++		if (region_end[r] != 0 && phys >= region_base[r] && phys + bytes <= region_end[r]) {
++			return true;
++		}
++	}
++	return false;
++}
++
++/* the panel's size as the bootloader left it, and the buffers and slots laid out for it (once; rdma mapped) */
++static void
++display_geometry(void)
++{
++	static bool done;
++	uint32_t img = rdma[0x1c / 4], w = img & 0xffff, h = img >> 16;        /* RDMA_IMG_SIZE */
++	uint64_t row, contiguous;
++
++	if (done) {
++		return;
++	}
++	done = true;
++	if ((w == 1080 && h == 2400) || (w == 1344 && h == 2992) || (w == 1008 && h == 2244)) {
++		fb_width = w;
++		fb_height = h;
++	} else {
++		printf("akita_display: RDMA_IMG_SIZE %#x is no panel size known here: 1080 x 2400 assumed\n", img);
++	}
++	if (fb_width != 1080) {
++		panel_kind = PANEL_HK3;                 /* (only the Pixel 8 Pro's panel has these sizes) */
++	}
++	row = ((uint64_t)fb_width * 4 + 63) & ~63ULL;
++	slot_size = (row * fb_height + 0x1000 + 0x3fff) & ~0x3fffULL;
++	slot_phys[0] = FB_FRONT;
++	nslots = 1;
++	while (nslots < 4 && FB_FRONT + (nslots + 1) * slot_size <= FB_LIMIT) {
++		slot_phys[nslots] = FB_FRONT + nslots * slot_size;
++		nslots++;
++	}
++	contiguous = nslots;
++	region_base[0] = FB_FRONT;
++	region_end[0] = FB_FRONT + contiguous * slot_size;
++	PE_parse_boot_argn("display_slots_at", &slots_at, sizeof(slots_at));
++	if (nslots < 4 && slots_at != 0) {
++		if ((slots_at & 0x3fff) != 0 || slots_at < 0x80000000ULL || slots_at + 3 * slot_size > 0x100000000ULL) {
++			printf("akita_display: display_slots_at=%#llx refused (16 KB aligned, in DRAM, below 4 GB: DPP0's addresses "
++			    "are 32-bit)\n", slots_at);
++		} else {
++			for (uint32_t i = 1; i < 4; i++) {
++				slot_phys[i] = slots_at + (i - 1) * slot_size;
++			}
++			nslots = 4;
++			region_end[0] = FB_FRONT + slot_size;
++			region_base[1] = slots_at;
++			region_end[1] = slots_at + 3 * slot_size;
++		}
++	}
++	if (fb_width != 1080) {
++		/* the copy buffers (display_flip without zero copy) in the slots too: FB_BACK is inside the front one here */
++		for (uint32_t i = 0; i < 3 && i < nslots; i++) {
++			buffer_phys[i] = slot_phys[i];
++		}
++		if (nslots < nbuffers) {
++			nbuffers = nslots;
++		}
++	}
++	printf("akita_display: %u x %u, %u slots of %#llx (%#llx", fb_width, fb_height, nslots, slot_size, slot_phys[0]);
++	for (uint32_t i = 1; i < nslots; i++) {
++		printf(", %#llx", slot_phys[i]);
++	}
++	printf("), %u buffers\n", nbuffers);
++}
++
+ static int
+ display_buffers(vm_offset_t va[3], uint32_t *count, uint32_t *width, uint32_t *height, uint32_t *row_bytes)
+ {
+ 	decon = (volatile uint32_t *)ml_io_map(DECON0, 0x1000);
+ 	rdma = (volatile uint32_t *)ml_io_map(DPP0_RDMA, 0x1000);
++	display_geometry();
+ 	if (rdma[RDMA_BASEADDR / 4] != (uint32_t)FB_FRONT || decon[TRIG_CON / 4] != 0x3061 ||
+ 	    rdma[0x1c / 4] != (FB_HEIGHT << 16 | FB_WIDTH)) {
+ 		printf("akita_display: no flips: the pipeline is not as the bootloader leaves it (RDMA_BASEADDR_P0 %#x, "
+@@ -297,10 +396,16 @@ display_buffers(vm_offset_t va[3], uint32_t *count, uint32_t *width, uint32_t *h
+ 	{
+ 		char name[16] = "";
+ 
+-		if (PE_parse_boot_argn("panel_name", name, sizeof(name)) && strncmp(name, "shoreline", 9) == 0) {
+-			panel_kind = PANEL_SHORELINE;
++		if (PE_parse_boot_argn("panel_name", name, sizeof(name))) {
++			if (strncmp(name, "shoreline", 9) == 0) {
++				panel_kind = PANEL_SHORELINE;
++			} else if (strncmp(name, "bigsurf", 7) == 0) {
++				panel_kind = PANEL_BIGSURF;
++			} else if (strncmp(name, "hk3", 3) == 0) {
++				panel_kind = PANEL_HK3;
++			}
+ 		}
+-		printf("akita_display: the panel is google-%s (panel_name=)\n", panel_kind == PANEL_SHORELINE ? "shoreline" : "bigsurf");
++		printf("akita_display: the panel is google-%s (panel_name=, else by its size)\n", panel_names[panel_kind]);
+ 	}
+ 	PE_parse_boot_argn("display_dimming", &dimming, sizeof(dimming));
+ 	PE_parse_boot_argn("display_dark_ms", &dark_ms, sizeof(dark_ms));
+@@ -309,7 +414,7 @@ display_buffers(vm_offset_t va[3], uint32_t *count, uint32_t *width, uint32_t *h
+ 	PE_parse_boot_argn("flip_one", &one_a_refresh, sizeof(one_a_refresh));
+ 	PE_parse_boot_argn("display_tl", &display_tl, sizeof(display_tl));
+ 	/* bigsurf's HBM (over 1000 nits) wants its own sequence (panel-google-bigsurf.c, bigsurf_update_irc): not sent yet */
+-	max_nits = max_nits < 100 ? 100 : max_nits > 1400 ? 1400 : max_nits;
++	max_nits = max_nits < 100 ? 100 : max_nits > hbm_top_nits() ? hbm_top_nits() : max_nits;
+ 	if (panel_kind == PANEL_BIGSURF && max_nits > 1000) {
+ 		max_nits = 1000;
+ 	}
+@@ -898,7 +1003,7 @@ static uint64_t
+ display_slot(unsigned i, uint64_t *size)
+ {
+ 	*size = SLOT_SIZE;
+-	return i < SLOTS ? FB_FRONT + i * SLOT_SIZE : 0;
++	return i < SLOTS ? slot_phys[i] : 0;
+ }
+ 
+ /*
+@@ -918,8 +1023,7 @@ void akita_display_hold(int on) { shot_hold = on != 0; }
+ static void
+ display_scanout(uint64_t phys, uint32_t row_bytes)
+ {
+-	if (phys < FB_FRONT || phys + (uint64_t)row_bytes * FB_HEIGHT > FB_FRONT + SLOTS * SLOT_SIZE || (row_bytes & 3) != 0 ||
+-	    row_bytes < FB_WIDTH * 4) {
++	if (!in_slots(phys, (uint64_t)row_bytes * FB_HEIGHT) || (row_bytes & 3) != 0 || row_bytes < FB_WIDTH * 4) {
+ 		return;
+ 	}
+ 	for (int waited = 0; shot_hold && waited < 200; waited++) {
+@@ -967,23 +1071,30 @@ int akita_display_snapshot(const uint8_t **pixels, uint64_t *phys, uint32_t *wid
+ int
+ akita_display_snapshot(const uint8_t **pixels, uint64_t *phys, uint32_t *width, uint32_t *height, uint32_t *row_bytes)
+ {
+-	static volatile uint32_t *area;
++	static volatile uint32_t *area[2];
+ 
+ 	if (rdma == NULL) {
+ 		rdma = (volatile uint32_t *)ml_io_map(DPP0_RDMA, 0x1000);
+ 	}
++	display_geometry();
+ 	*phys = rdma[RDMA_BASEADDR / 4];
+ 	*row_bytes = rdma[RDMA_SRC_WIDTH_REG / 4] * 4;
+ 	*width = rdma[0x1c / 4] & 0xffff;                     /* RDMA_IMG_SIZE */
+ 	*height = rdma[0x1c / 4] >> 16;
+-	if (area == NULL) {
+-		area = map_buffer(FB_FRONT, SLOTS * SLOT_SIZE);
+-	}
+-	if (area == NULL || *phys < FB_FRONT || *phys + (uint64_t)*row_bytes * *height > FB_FRONT + SLOTS * SLOT_SIZE) {
+-		return -1;
++	for (int r = 0; r < 2; r++) {
++		if (region_end[r] == 0 || *phys < region_base[r] || *phys + (uint64_t)*row_bytes * *height > region_end[r]) {
++			continue;
++		}
++		if (area[r] == NULL) {
++			area[r] = map_buffer(region_base[r], region_end[r] - region_base[r]);
++		}
++		if (area[r] == NULL) {
++			return -1;
++		}
++		*pixels = (const uint8_t *)area[r] + (*phys - region_base[r]);
++		return 0;
+ 	}
+-	*pixels = (const uint8_t *)area + (*phys - FB_FRONT);
+-	return 0;
++	return -1;
+ }
+ 
+ /*
+@@ -1132,7 +1243,43 @@ panel_set_hz(uint32_t hz)
+ 			delay(100);
+ 		}
+ 	}
+-	if (panel_kind == PANEL_BIGSURF) {
++	if (panel_kind == PANEL_HK3) {
++		/*
++		 * hk3, the Pixel 8 Pro's (kernel/devices/google/shusky display/panel-google-hk3.c, hk3_set_panel_feat): HS
++		 * (high-speed) operation, manual frame rate, HBM off, as Google's driver sends a fixed 120 or 60 Hz -- test key on
++		 * (F0 5A 5A); the TE: at 120 fixed TE with early exit (B9 51, B0 00 02 B9 / B9 00, B0 00 08 B9 / B9 0B BB 00 2F
++		 * 0B BB 00 2F), at 60 changeable TE without it (B9 04, B0 00 04 B9 / B9 0B BB 00 2F); HS selected (F2 01, 60 00);
++		 * early exit's own block (BD 21 01|81 83 03 03; B0 00 10 BD / BD 22|00; B0 00 82 BD / BD x4; B0 00 1E BD / BD
++		 * and its HS step table); manual frequency (BD 21; 60 00 at 120, 60 01 at 60); the update (F7 0F); test key off.
++		 * The IRC (flat mode) and TE2 settings Google also sends at power-on are left as the bootloader set them.
++		 * NOT YET SEEN ON A PIXEL 8 PRO.
++		 */
++		const uint8_t fixed_te[] = { 0xb9, 0x51 }, te_freq_at[] = { 0xb0, 0x00, 0x02, 0xb9 }, te_freq[] = { 0xb9, 0x00 };
++		const uint8_t te_width_at[] = { 0xb0, 0x00, 0x08, 0xb9 };
++		const uint8_t te_width2[] = { 0xb9, 0x0b, 0xbb, 0x00, 0x2f, 0x0b, 0xbb, 0x00, 0x2f };
++		const uint8_t change_te[] = { 0xb9, 0x04 }, change_at[] = { 0xb0, 0x00, 0x04, 0xb9 };
++		const uint8_t te_width1[] = { 0xb9, 0x0b, 0xbb, 0x00, 0x2f };
++		const uint8_t op_set[] = { 0xf2, 0x01 }, op_hs[] = { 0x60, 0x00 };
++		const uint8_t ee_on[] = { 0xbd, 0x21, 0x01, 0x83, 0x03, 0x03 }, ee_off[] = { 0xbd, 0x21, 0x81, 0x83, 0x03, 0x03 };
++		const uint8_t ee_at1[] = { 0xb0, 0x00, 0x10, 0xbd }, ee_at2[] = { 0xb0, 0x00, 0x82, 0xbd };
++		const uint8_t ee_v1_on[] = { 0xbd, 0x22 }, ee_v1_off[] = { 0xbd, 0x00 };
++		const uint8_t ee_v4_on[] = { 0xbd, 0x22, 0x22, 0x22, 0x22 }, ee_v4_off[] = { 0xbd, 0x00, 0x00, 0x00, 0x00 };
++		const uint8_t step_at[] = { 0xb0, 0x00, 0x1e, 0xbd };
++		const uint8_t step_hs[] = { 0xbd, 0x00, 0x00, 0x00, 0x02, 0x00, 0x06, 0x00, 0x16, 0x00, 0x2e, 0x00, 0xee };
++		const uint8_t manual[] = { 0xbd, 0x21 }, f120[] = { 0x60, 0x00 }, f60[] = { 0x60, 0x01 };
++		bool at120 = hz == 120;
++
++		ok = dsim_dcs(key_on, sizeof(key_on)) &&
++		    (at120 ? dsim_dcs(fixed_te, 2) && dsim_dcs(te_freq_at, 4) && dsim_dcs(te_freq, 2) &&
++		    dsim_dcs(te_width_at, 4) && dsim_dcs(te_width2, sizeof(te_width2)) :
++		    dsim_dcs(change_te, 2) && dsim_dcs(change_at, 4) && dsim_dcs(te_width1, sizeof(te_width1))) &&
++		    dsim_dcs(op_set, 2) && dsim_dcs(op_hs, 2) &&
++		    dsim_dcs(at120 ? ee_on : ee_off, sizeof(ee_on)) && dsim_dcs(ee_at1, 4) && dsim_dcs(at120 ? ee_v1_on : ee_v1_off, 2) &&
++		    dsim_dcs(ee_at2, 4) && dsim_dcs(at120 ? ee_v4_on : ee_v4_off, 5) &&
++		    dsim_dcs(step_at, 4) && dsim_dcs(step_hs, sizeof(step_hs)) &&
++		    dsim_dcs(manual, 2) && dsim_dcs(at120 ? f120 : f60, 2) &&
++		    dsim_dcs(update, sizeof(update)) && dsim_dcs(key_off, sizeof(key_off));
++	} else if (panel_kind == PANEL_BIGSURF) {
+ 		/*
+ 		 * bigsurf (panel-google-bigsurf.c, bigsurf_change_frequency, HBM off): 120 Hz is 2F 00 and the gamma curve 26 00;
+ 		 * 60 Hz is 2F 30, then on the controller's command page 0 (F0 55 AA 52 08 00) the parameter offset 6F B0 and
+@@ -1174,7 +1321,7 @@ static volatile uint32_t want_level, sent_level;       /* the panel's level; 0:
+ static volatile uint32_t want_on = 1, sent_on = 1;
+ static uint32_t levels_sent, levels_said, panel_fails;
+ SYSCTL_UINT(_kern_hakios, OID_AUTO, display_level, CTLFLAG_RD | CTLFLAG_LOCKED, (uint32_t *)&sent_level, 0,
+-    "the panel's brightness level last sent (bigsurf 1-3827, shoreline 209-4095; 0: the bootloader's)");
++    "the panel's brightness level last sent (bigsurf 1-3827, shoreline 209-4095, hk3 196-4095; 0: the bootloader's)");
+ SYSCTL_UINT(_kern_hakios, OID_AUTO, display_on, CTLFLAG_RD | CTLFLAG_LOCKED, (uint32_t *)&sent_on, 0,
+     "the panel lit (1) or not (0)");
+ 
+@@ -1184,6 +1331,13 @@ nits_to_level(uint32_t nits16)
+ 	uint64_t n = nits16, lo = 2ull << 16, mid = 1000ull << 16, top = (uint64_t)max_nits << 16;
+ 
+ 	n = n < lo ? lo : n > top ? top : n;
++	if (panel_kind == PANEL_HK3) {
++		/* hk3_brightness_capability: 196 (2 nits) to 3307 (1000 nits); 3308-4095 its HBM (1000 to 1600 nits) */
++		if (n <= mid) {
++			return 196 + (uint32_t)((n - lo) * (3307 - 196) / (mid - lo));
++		}
++		return 3308 + (uint32_t)((n - mid) * (4095 - 3308) / ((1600ull << 16) - mid));
++	}
+ 	if (panel_kind == PANEL_BIGSURF) {
+ 		/* bigsurf_btr_configs, EVT1 and later: 1 (2 nits) to 3574 (1000 nits); 3575-3827 its HBM (to 1400 nits) */
+ 		if (n <= mid) {
+@@ -1448,6 +1602,7 @@ static void
+ akita_display_scale(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
+ {
+ 	volatile uint32_t *pic, *front;
++	uint64_t pic_phys = FB_BACK;
+ 
+ 	decon = (volatile uint32_t *)ml_io_map(DECON0, 0x1000);
+ 	rdma = (volatile uint32_t *)ml_io_map(DPP0_RDMA, 0x1000);
+@@ -1457,9 +1612,18 @@ akita_display_scale(__unused thread_call_param_t p0, __unused thread_call_param_
+ 		printf("akita_display: scale: the pipeline is not as the bootloader leaves it: not tried\n");
+ 		return;
+ 	}
++	display_geometry();
++	if (fb_width != 1080) {
++		/* (husky port: FB_BACK is inside a larger front buffer; the picture goes into slot 1 when it fits) */
++		if (nslots < 2 || SRC_BYTES > slot_size) {
++			printf("akita_display: scale: no room for a 1125 x 2436 picture at this size: not tried\n");
++			return;
++		}
++		pic_phys = slot_phys[1];
++	}
+ 	say_dpp("before");
+ 	front = map_buffer(FB_FRONT, FB_BYTES);
+-	pic = map_buffer(FB_BACK, SRC_BYTES);
++	pic = map_buffer(pic_phys, SRC_BYTES);
+ 	if (front == NULL || pic == NULL) {
+ 		printf("akita_display: scale: no kernel addresses for the buffers\n");
+ 		return;
+@@ -1478,9 +1642,9 @@ akita_display_scale(__unused thread_call_param_t p0, __unused thread_call_param_
+ 	}
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ 	write_coefficients();
+-	set_source(SRC_W, SRC_H, (uint32_t)FB_BACK);
++	set_source(SRC_W, SRC_H, (uint32_t)pic_phys);
+ 	delay(100000);
+-	say_dpp("1125x2436 at 0xfb800000, forced");
++	say_dpp("1125x2436 beside the front buffer, forced");
+ 	if (dpp[(DPP_SHADOW + DPP_SCL_CTRL) / 4] != 1) {
+ 		decon[0x050 / 4] = 0x3fff | (1u << 31);         /* SHD_REG_UP_REQ: every window, and the global one */
+ 		delay(100000);
+diff --git a/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts b/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts
+index a13cc35..88b1086 100644
+--- a/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts
++++ b/u-boot/files/dts/upstream/src/arm64/exynos/google/zuma-husky.dts
+@@ -50,6 +50,8 @@
+ 		 * address writes into free RAM (between abl@f8800000 and dss_log_reserved@fd3f0000), which a restart clears.
+ 		 * No clocks: U-Boot keeps the display running by not touching it.
+ 		 */
++		/* husky port: 1344 x 2992 if the bootloader runs hk3 in its WQHD mode; 1008 x 2244 (stride 4032) in its FHD
++		 * mode. Which one: the bootloader's log (pull-boot-info.sh) or tests/screen-probe.S on the first run. */
+ 		framebuffer0: framebuffer@fac00000 {
+ 			compatible = "simple-framebuffer";
+ 			reg = <0x0 0xfac00000 0x0 (1344 * 2992 * 4)>;
+@@ -102,6 +104,17 @@
+ 			no-map;
+ 		};
+ 
++		/*
++		 * husky port: the display driver's scan-out slots 1-3 (hakios.akita_display.c, display_slots_at=0xeb000000): at
++		 * 1344 x 2992 a slot is 0xf58000 and only two fit between the splash and dss_log. Three here, 0x2e08000 bytes,
++		 * between cp_rmem (ending 0xeb000000) and hakios-payload (0xf0000000) ON THE PIXEL 8'S MAP: check that this
++		 * range is free in this phone's own tree before defining HUSKY_MEMORY_CHECKED, or move it (and the boot-arg).
++		 */
++		hakios-display@eb000000 {
++			reg = <0x0 0xeb000000 0x0 0x2e08000>;
++			no-map;
++		};
++
+ 		/* the bootloader's splash framebuffer (above): kept from U-Boot's allocations */
+ 		splash@fac00000 {
+ 			reg = <0x0 0xfac00000 0x0 (1344 * 2992 * 4)>;
+-- 
+2.45.1.windows.1
+

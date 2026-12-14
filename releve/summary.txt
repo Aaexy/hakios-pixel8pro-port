@@ -1,0 +1,12 @@
+ro.product.device: husky
+ro.bootloader: ripcurrent-17.0-16433839
+ro.boot.slot_suffix: _b
+ro.build.version.release: 17
+ro.build.version.security_patch: 2026-12-05
+ro.boot.flash.locked: 0
+ro.boot.verifiedbootstate: orange
+boot: header version 4, page 4096, kernel 16669491 bytes (lz4), ramdisk 0 bytes, os not given
+vendor_boot: header version 4, page 2048, vendor ramdisk 41493562 bytes, device tree 0 bytes
+bldrlog.txt: (not pulled)
+last_bldrlog.txt: (not pulled)
+System RAM (/proc/iomem): 80000000-901fffff : System RAM; 90600000-912fffff : System RAM; 913a0000-913fffff : System RAM; 92400000-92ffffff : System RAM; 97400000-b4ffffff : System RAM; b50b0000-b61fffff : System RAM; c0000000-d80fffff : System RAM; daa10000-dda0ffff : System RAM; de020000-dfffffff : System RAM; e3800000-f87fffff : System RAM; f9800000-fd3effff : System RAM; fd3ff000-fd7fffff : System RAM; fd900000-ffffffff : System RAM; 880000000-affffffff : System RAM

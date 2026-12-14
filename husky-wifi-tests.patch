@@ -1,0 +1,216 @@
+diff --git a/device.conf b/device.conf
+index e8c0091..bc18da3 100755
+--- a/device.conf
++++ b/device.conf
+@@ -20,7 +20,7 @@ device husky
+ 	status      audio       partial   the same AoC and two CS35L41s; aoc-board-id 0x40202, "HK3" (shiba 0x40302, "SB3"): changed in hakios.akita_aoc.c
+ 	status      haptic      partial   zuma-shusky-haptics.dtsi is shared: the same CS40L26A, 11 V, f0 145 Hz defaults
+ 	status      thermal     partial   the thermistors come from zuma-shusky-thermal.dtsi (shared); the skin formula is thermal_info_config_husky.json's, not shiba's: to check
+-	status      wifi        partial   the same Broadcom BCM4398 rev d0 AND the same module as shiba's: Android's driver took bcmdhd.cal_USI_G5SN_9957_V17 and fw_bcmdhd.bin_4398_d0 on a Pixel 8 Pro too (2026-12-11); shiba's working settings (wifi_noagg=3)
++	status      wifi        partial   the same Broadcom BCM4398 rev d0 AND the same module as shiba's: Android's driver took bcmdhd.cal_USI_G5SN_9957_V17 and fw_bcmdhd.bin_4398_d0 on a Pixel 8 Pro too (2026-12-11); shiba ran wifi_noagg=3; here wifi_noagg=2 is the default on the 4398 (2026-12-12: 0.02-0.1 retries a frame against ~4 with 3, iOS up 5 h 37, Safari loads pages)
+ 	status      bluetooth   partial   the BCM4398's, as shiba
+ 	status      camera      missing   other sensors again: left out
+ 	status      cellular    missing   Exynos 5300, as shiba
+diff --git a/drivers/wifi/hakios.akita_bcm.c b/drivers/wifi/hakios.akita_bcm.c
+index 3735418..fd6d5ff 100644
+--- a/drivers/wifi/hakios.akita_bcm.c
++++ b/drivers/wifi/hakios.akita_bcm.c
+@@ -1498,6 +1498,87 @@ rx_setup(void)
+ 	return true;
+ }
+ 
++/*
++ * wifi_arpwatch=1 (12-12, the Pixel 8 Pro, a diagnosis): ARP both ways. After a join pages load for ~30 s and then new
++ * connections get no answer while the link stays up and the radio takes in all it hears -- as if the router could no
++ * longer find us: its ARP entry for us gone and its requests ("who has our address") unanswered. Our own address is
++ * learned from the sender address of the ARP frames we send. Counted, the first few said (an address's last byte only).
++ */
++static struct {
++	uint32_t on, mine;              /* on: the boot-arg; mine: our IPv4 address (network order bytes), 0 = not yet seen */
++	uint32_t rx_req, rx_req_mine, rx_rep, rx_rep_mine, tx_req, tx_rep, said;
++	uint64_t last_req_mine_us, last_rep_us;
++} arpw = { .on = ~0u };
++
++static bool
++arpwatch_on(void)
++{
++	if (arpw.on == ~0u) {
++		arpw.on = 0;
++		PE_parse_boot_argn("wifi_arpwatch", &arpw.on, sizeof(arpw.on));
++	}
++	return arpw.on != 0;
++}
++
++static uint32_t
++arp_ip(const uint8_t *a)
++{
++	return (uint32_t)a[0] << 24 | (uint32_t)a[1] << 16 | (uint32_t)a[2] << 8 | a[3];
++}
++
++/* an ARP frame (from its Ethernet header on), received (tx false) or sent */
++static void
++arpwatch(const uint8_t *f, uint32_t len, bool tx)
++{
++	if (!arpwatch_on() || len < 42) {
++		return;
++	}
++	uint16_t op = (uint16_t)(f[20] << 8 | f[21]);
++	uint32_t spa = arp_ip(f + 28), tpa = arp_ip(f + 38);
++	uint64_t now = mach_absolute_time();
++
++	if (tx) {
++		if (spa != 0) {
++			arpw.mine = spa;
++		}
++		if (op == 1) {
++			arpw.tx_req++;
++		} else if (op == 2) {
++			arpw.tx_rep++;
++			arpw.last_rep_us = now;
++		}
++	} else if (op == 1) {
++		arpw.rx_req++;
++		if (arpw.mine != 0 && tpa == arpw.mine) {
++			arpw.rx_req_mine++;
++			arpw.last_req_mine_us = now;
++		}
++	} else if (op == 2) {
++		arpw.rx_rep++;
++		if (arpw.mine != 0 && tpa == arpw.mine) {
++			arpw.rx_rep_mine++;
++		}
++	}
++	if (arpw.said < 40 && (tx || (arpw.mine != 0 && (tpa == arpw.mine || op == 2)))) {
++		arpw.said++;
++		printf("wifi: arp: %s %s, from .%u for .%u (%u bytes)\n", tx ? "sent" : "received",
++		    op == 1 ? "a request" : op == 2 ? "a reply" : "op ?", spa & 0xff, tpa & 0xff, len);
++	}
++}
++
++static void
++arpwatch_say(void)
++{
++	if (!arpwatch_on()) {
++		return;
++	}
++	printf("wifi: arp: received %u requests (%u for our address .%u), %u replies (%u to us); sent %u requests, %u replies"
++	    "; the last request for us %llu ms ago, the last reply sent %llu ms ago\n", arpw.rx_req, arpw.rx_req_mine,
++	    arpw.mine & 0xff, arpw.rx_rep, arpw.rx_rep_mine, arpw.tx_req, arpw.tx_rep,
++	    arpw.last_req_mine_us ? micros_since(arpw.last_req_mine_us) / 1000 : 0,
++	    arpw.last_rep_us ? micros_since(arpw.last_rep_us) / 1000 : 0);
++}
++
+ /* one received frame (Ethernet: the firmware hands 802.3 frames): counted by ethertype, EAPOL said */
+ static void
+ rx_frame(const uint8_t *f, uint32_t len, uint16_t flags, uint8_t ifidx)
+@@ -1520,6 +1601,9 @@ rx_frame(const uint8_t *f, uint32_t len, uint16_t flags, uint8_t ifidx)
+ 	if (flags & 0x2) {
+ 		return;
+ 	}
++	if (type == 0x0806 && ifidx == 0) {
++		arpwatch(f, len, false);
++	}
+ 	if (en0_attached && en0_live && ifidx == 0 && len >= 14 && len <= HAKIOS_NET_FRAME_MAX) {
+ 		hakios_net_input(f, len);
+ 	}
+@@ -2610,10 +2694,15 @@ scan_all(void)
+ 		 *   1  all aggregation off (A-MSDU and A-MPDU)
+ 		 *   2  A-MSDU off only: A-MPDU both ways
+ 		 *   3  A-MSDU off and A-MPDU only received ("ampdu_tx" 0; if the firmware refuses that, "ampdu" 0 as for 1)
++		 *
++		 * (12-12, the Pixel 8 Pro) 2 by default on the 4398, 0 on the 4383; wifi_noagg=0 turns it off. With 3, the
++		 * firmware retried every frame about 4 times (its rate never came down without A-MPDU sent); with 2, 0.02-0.1
++		 * retries a frame, iOS up 5 h 37 on 5 GHz 80 MHz, Safari loading pages
+ 		 */
+-		uint32_t noagg = 0;
++		uint32_t noagg = chip_4398 ? 2 : 0;
+ 
+-		if (PE_parse_boot_argn("wifi_noagg", &noagg, sizeof(noagg)) && noagg != 0) {
++		(void)PE_parse_boot_argn("wifi_noagg", &noagg, sizeof(noagg));
++		if (noagg != 0) {
+ 			int r_msdu = iovar_int("amsdu", 0);
+ 
+ 			if (noagg == 2) {
+@@ -2631,6 +2720,18 @@ scan_all(void)
+ 			}
+ 		}
+ 	}
++	{
++		/*
++		 * (12-12, the Pixel 8 Pro, a test) wifi_band=N: WLC_SET_BAND (142) before the radio is up -- 0 any band, 1 5 GHz
++		 * only, 2 2.4 GHz only: on a network that has all of them, whether the ~4 retransmissions a frame seen on 5 GHz
++		 * (channel 42, 80 MHz) are the band's.
++		 */
++		uint32_t band = ~0u;
++
++		if (PE_parse_boot_argn("wifi_band", &band, sizeof(band)) && band <= 2) {
++			printf("wifi: 7: wifi_band=%u: band %u set: %d\n", band, band, cmd_int(142, band));
++		}
++	}
+ 	printf("wifi: 7: \"mpc\" 0: %d; infrastructure: %d; up: %d\n", iovar_int("mpc", 0), cmd_int(20, 1), cmd_int(2, 1));
+ 	{
+ 		/* (11-11, a test of TODO 35f) wifi_roamoff=1: the firmware's own roaming off -- after a failed handshake it may
+@@ -3019,6 +3120,13 @@ en0_transmit(mbuf_t packet, size_t length)
+ 		if (length > tx_len_max) {
+ 			tx_len_max = (uint32_t)length;
+ 		}
++		if (et == 0x0806 && arpwatch_on()) {
++			uint8_t a[42];
++
++			if (length >= 42 && mbuf_copydata(packet, 0, 42, a) == 0) {
++				arpwatch(a, 42, true);
++			}
++		}
+ 		if (tx.sent <= 24) {
+ 			/* the first frames after a join, one line each: what reaches the chip just before it halted (no addresses) */
+ 			uint8_t ip[24];
+@@ -3157,6 +3265,26 @@ counters_watch(void)
+ 			    "decrypted %u\n", CNT(0), CNT(50), CNT(2), CNT(7), CNT(15), CNT(16), CNT(17), CNT(18), CNT(19), CNT(20),
+ 			    CNT(29), CNT(30), CNT(31), CNT(57), CNT(58), CNT(59), CNT(53), CNT(61), CNT(67), CNT(71));
+ #undef CNT
++			{
++				/*
++				 * (12-12, the Pixel 8 Pro: ~4 retransmissions a frame, a network on 2.4, 5 and 6 GHz) where the
++				 * station is: "chanspec" (band 0xc000: 0x0000 2.4 GHz, 0x8000 6 GHz, 0xc000 5 GHz; width 0x3800: 0x1000
++				 * 20, 0x1800 40, 0x2000 80, 0x2800 160 MHz; the low byte the channel), WLC_GET_RSSI (127, a scb_val:
++				 * an int and an address, 0 for the access point joined) and WLC_GET_RATE (12, in 500 kb/s).
++				 */
++				uint32_t chanspec = 0, rate = 0;
++				uint8_t scb[10] = { 0 };
++				int e1 = iovar_get("chanspec", &chanspec, sizeof(chanspec));
++				int e2 = bcm_ioctl(127, scb, sizeof(scb), scb, sizeof(scb));
++				int e3 = bcm_ioctl(12, &rate, sizeof(rate), &rate, sizeof(rate));
++				uint32_t band = chanspec & 0xc000, width = chanspec & 0x3800;
++
++				printf("wifi: link: %s channel %u, %u MHz wide (chanspec 0x%x, %d); signal %d dBm (%d); rate %u.%u Mb/s (%d)\n",
++				    band == 0xc000 ? "5 GHz" : band == 0x8000 ? "6 GHz" : band == 0 ? "2.4 GHz" : "? GHz",
++				    chanspec & 0xff, width == 0x1000 ? 20 : width == 0x1800 ? 40 : width == 0x2000 ? 80 :
++				    width == 0x2800 ? 160 : 0, chanspec & 0xffff, e1, (int)get32(scb, 0), e2, rate / 2, (rate & 1) * 5, e3);
++			}
++			arpwatch_say();
+ 			return;
+ 		}
+ 		off += 4 + ((len + 3) & ~3u);
+@@ -3979,6 +4107,22 @@ sta_join(const struct hakios_sta_join *j)
+ 	} else {
+ 		memcpy(params + 36, j->bssid, 6);
+ 	}
++	{
++		/*
++		 * (12-12, the Pixel 8 Pro, a test) wifi_chanspec=N: the join limited to one chanspec -- wl_join_params' assoc
++		 * part after the name: the address (+36), an address count (+42, 16 bits), the chanspecs' count (+44, 32 bits)
++		 * and the list (+48, 16 bits each). E.g. 0x100b: 2.4 GHz channel 11, 20 MHz -- whether the ~4 retransmissions a
++		 * frame of 5 GHz channel 42 (80 MHz) are that band's.
++		 */
++		uint32_t chanspec = 0;
++
++		if (PE_parse_boot_argn("wifi_chanspec", &chanspec, sizeof(chanspec)) && chanspec != 0 && chanspec <= 0xffff) {
++			put32(params, 44, 1);
++			params[48] = (uint8_t)chanspec;
++			params[49] = (uint8_t)(chanspec >> 8);
++			printf("wifi: join limited to chanspec 0x%x\n", chanspec);
++		}
++	}
+ 	wl_take();
+ 	join_status = -1;
+ 	psk_status = -1;

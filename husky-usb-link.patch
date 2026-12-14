@@ -1,0 +1,28 @@
+diff --git a/drivers/usb/hakios.akita_usb.c b/drivers/usb/hakios.akita_usb.c
+index 7dd1a5d..55ceb64 100644
+--- a/drivers/usb/hakios.akita_usb.c
++++ b/drivers/usb/hakios.akita_usb.c
+@@ -943,8 +943,22 @@ akita_usb_thread(__unused void *parameter, __unused wait_result_t result)
+ 	 * starts, and the soft reset waits on the PHY's clock for good ("the soft reset did not finish"). The link made
+ 	 * here, as after a replug, and the controller started again.
+ 	 */
+-	bool started = controller_start();
++	/*
++	 * The Pixel 8 Pro (2026-12-13): started from its own slot (the app's restart, no computer) the controller is as the
++	 * iOS before left it -- a warm restart keeps it -- so its soft reset finishes, but the eUSB2 link to the repeater is
++	 * gone, and the host saw nothing (0 events, every boot from the slot). The link is made first now, at every start, as
++	 * after a replug; the run from the computer went that way already, after its failed reset. usb_link_first=0: as before.
++	 */
++	uint32_t link_first = 1;
++	bool started;
+ 
++	PE_parse_boot_argn("usb_link_first", &link_first, sizeof(link_first));
++	if (link_first) {
++		printf("akita usb: the eUSB2 link made first (GCTL %#x DCTL %#x as found)\n", rd(GCTL), rd(DCTL));
++		wr(DCTL, rd(DCTL) & ~DCTL_RUN_STOP);            /* (off the bus while the link is made) */
++		eusb_reinit();
++	}
++	started = controller_start();
+ 	if (!started) {
+ 		printf("akita usb: the eUSB2 link made here, and the controller started again\n");
+ 		eusb_reinit();

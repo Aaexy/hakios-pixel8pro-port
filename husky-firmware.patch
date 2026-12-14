@@ -1,0 +1,123 @@
+From a8eaaaded4fc30facc422768eff5bc96dad0c788 Mon Sep 17 00:00:00 2001
+From: husky-port <husky-port@localhost>
+Date: Fri, 11 Dec 2026 20:43:25 -0500
+Subject: [PATCH] firmware: what a Pixel 8 Pro on Android 16 has
+
+pull-firmware.sh run on a Pixel 8 Pro (2026-12-11): every file the drivers
+read is there but the Mali's: Android 16 has CSF firmware r52p0 to r54p1, not
+the r54p2 the Pixel 8 ran with; the GPU driver now takes r54p1 when r54p2 is
+not in the image, and says so. The Wi-Fi module is the Pixel 8's own (Android's
+driver chose bcmdhd.cal_USI_G5SN_9957_V17 and fw_bcmdhd.bin_4398_d0):
+pull-firmware.sh now takes every calibration, CLM and txcap file, and keeps the
+one Android's driver chose (dmesg's nvram path) as bcmdhd.cal_4398, the name
+the Wi-Fi driver reads.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ device.conf                     |  4 ++--
+ drivers/gpu/hakios.akita_mali.c | 22 ++++++++++++++++++----
+ pull-firmware.sh                | 12 +++++++++++-
+ 3 files changed, 31 insertions(+), 7 deletions(-)
+
+diff --git a/device.conf b/device.conf
+index c99280a..bb77b53 100755
+--- a/device.conf
++++ b/device.conf
+@@ -16,11 +16,11 @@ device husky
+ 	status      storage     partial   UFS as shiba; a 128 GB Pixel 8 Pro's table read (2026-12-11): the same as a 128 GB Pixel 8's (userdata sda34 from 2449894), in husky_install.py; other capacities to be read again
+ # memory (not one of tools/hakios-device.py's areas): 12 GB in six banks of 2 GiB, read off a Pixel 8 Pro (2026-12-11):
+ # zuma-husky.dts and CONFIG_NR_DRAM_BANKS=6; the placed regions the Pixel 8's but pkvm_guest_firmware (0xc0000)
+-	status      gpu         partial   the same Mali-G715 and CSF firmware family as shiba
++	status      gpu         partial   the same Mali-G715; Android 16 on a Pixel 8 Pro has CSF firmware r54p1 at most (shiba ran r54p2): the driver takes r54p1 when r54p2 is not in the image, not yet run
+ 	status      audio       partial   the same AoC and two CS35L41s; aoc-board-id 0x40202, "HK3" (shiba 0x40302, "SB3"): changed in hakios.akita_aoc.c
+ 	status      haptic      partial   zuma-shusky-haptics.dtsi is shared: the same CS40L26A, 11 V, f0 145 Hz defaults
+ 	status      thermal     partial   the thermistors come from zuma-shusky-thermal.dtsi (shared); the skin formula is thermal_info_config_husky.json's, not shiba's: to check
+-	status      wifi        partial   the same Broadcom BCM4398 (expected): shiba's working settings (wifi_noagg=3)
++	status      wifi        partial   the same Broadcom BCM4398 rev d0 AND the same module as shiba's: Android's driver took bcmdhd.cal_USI_G5SN_9957_V17 and fw_bcmdhd.bin_4398_d0 on a Pixel 8 Pro too (2026-12-11); shiba's working settings (wifi_noagg=3)
+ 	status      bluetooth   partial   the BCM4398's, as shiba
+ 	status      camera      missing   other sensors again: left out
+ 	status      cellular    missing   Exynos 5300, as shiba
+diff --git a/drivers/gpu/hakios.akita_mali.c b/drivers/gpu/hakios.akita_mali.c
+index 4808185..a77263c 100644
+--- a/drivers/gpu/hakios.akita_mali.c
++++ b/drivers/gpu/hakios.akita_mali.c
+@@ -53,7 +53,12 @@ extern void clean_dcache(vm_offset_t addr, unsigned count, int phys);
+ extern void flush_dcache(vm_offset_t addr, unsigned count, int phys);
+ extern const uint8_t *hakios_image_file(const char *dir, const char *name, uint64_t *size, int *disk_out);
+ 
+-#define FW_NAME                 "mali_csffw-r54p2.bin"
++/*
++ * The CSF firmware, the first of these the image has: r54p2 is the one the Pixel 8 ran with (Android 17's); a Pixel 8
++ * Pro on Android 16 has r54p1 at most (2026-12-11) -- the same firmware family, NOT YET RUN with this driver.
++ */
++static const char *const fw_names[] = { "mali_csffw-r54p2.bin", "mali_csffw-r54p1.bin" };
++static const char *fw_name = "mali_csffw-r54p2.bin";
+ 
+ /* the GPU's registers (0x1f000000, 0x480000 in Android's tree) */
+ #define GPU_PHYS                0x1f000000ULL
+@@ -779,12 +784,21 @@ static bool
+ load_firmware(void)
+ {
+ 	uint64_t size = 0;
+-	const uint8_t *fw = hakios_image_file("fw", FW_NAME, &size, NULL);
++	const uint8_t *fw = NULL;
++
++	for (unsigned i = 0; i < sizeof(fw_names) / sizeof(fw_names[0]) && fw == NULL; i++) {
++		fw_name = fw_names[i];
++		fw = hakios_image_file("fw", fw_name, &size, NULL);
++	}
++	if (fw != NULL && fw_name != fw_names[0]) {
++		printf("mali: %u: no fw/%s; fw/%s instead (an older firmware of the same family, not yet run here)\n", step,
++		    fw_names[0], fw_name);
++	}
+ 	uint32_t magic, end, hash;
+ 
+ 	if (fw == NULL) {
+ 		printf("mali: %u: no fw/%s in the small image: put the phone's /vendor/firmware/%s into fw-gpu/ and build the "
+-		    "user space again\n", step, FW_NAME, FW_NAME);
++		    "user space again\n", step, fw_name, fw_name);
+ 		return false;
+ 	}
+ 	if (size < 0x14) {
+@@ -793,7 +807,7 @@ load_firmware(void)
+ 	memcpy(&magic, fw, 4);
+ 	memcpy(&hash, fw + 8, 4);
+ 	memcpy(&end, fw + 0x10, 4);
+-	printf("mali: %u: fw/%s: %llu bytes, magic 0x%08x, header %u.%u, hash 0x%08x, entries to 0x%x\n", step, FW_NAME,
++	printf("mali: %u: fw/%s: %llu bytes, magic 0x%08x, header %u.%u, hash 0x%08x, entries to 0x%x\n", step, fw_name,
+ 	    size, magic, fw[5], fw[4], hash, end);
+ 	if (magic != FW_MAGIC || fw[5] != 0 || fw[4] != 3 || end > size) {
+ 		printf("mali: %u: not a firmware image this driver reads\n", step);
+diff --git a/pull-firmware.sh b/pull-firmware.sh
+index 07c3aff..f8b6901 100755
+--- a/pull-firmware.sh
++++ b/pull-firmware.sh
+@@ -28,14 +28,24 @@ cp mali_csffw-*.bin $S/gpu/
+ cp cs40l26*.wmfw cs40l26*.bin $S/haptic/
+ cp cs35l41-dsp1-spk-* R-cs35l41-dsp1-spk-* $S/audio/
+ cp aoc.bin $S/aoc/
+-cp fw_bcmdhd.bin_4398_* fw_bcmdhd.map_4398_* bcmdhd.cal_4398_* bcmdhd_clm.blob_4398_* bcmdhd_txcap.blob_4398_* $S/wifi/
++cp fw_bcmdhd.bin_4398_* fw_bcmdhd.map_4398_* bcmdhd.cal_* bcmdhd_clm.blob_* bcmdhd_txcap.blob_* $S/wifi/
+ cp brcm/BCM*.hcd $S/wifi/ 2>/dev/null || true
+ chmod -R a+rX $S\"'" || { echo "pull-firmware.sh: su did not answer (root is needed to read /vendor/firmware)" >&2; exit 1; }
+ 
++# The Wi-Fi module's own calibration, as Android's driver chose it (named by the module's vendor id in the chip's OTP:
++# "nvram path = bcmdhd.cal_USI_G5SN_9957_V17" on a Pixel 8 and on a Pixel 8 Pro, 2026-12-11), kept again as
++# bcmdhd.cal_4398, the name drivers/wifi/hakios.akita_bcm.c reads
++nvram=$(adb shell "su -c 'dmesg'" 2>/dev/null | tr -d '\r' | sed -n 's/.*nvram path = \([A-Za-z0-9_.]*\);.*/\1/p' | tail -1)
++[ -n "$nvram" ] || echo "pull-firmware.sh: Android's Wi-Fi driver did not say which calibration it took (dmesg): fw-wifi/bcmdhd.cal_4398 not made" >&2
++
+ for d in gpu haptic audio aoc wifi; do
+ 	mkdir -p fw-$d
+ 	adb pull "$S/$d/." "fw-$d/" >/dev/null
+ 	echo "pull-firmware.sh: fw-$d: $(ls fw-$d | wc -l) files, $(du -sh fw-$d | cut -f1)"
+ done
+ adb shell "su -c 'rm -rf $S'" >/dev/null 2>&1 || true
++if [ -n "$nvram" ] && [ -f "fw-wifi/$nvram" ]; then
++	cp "fw-wifi/$nvram" fw-wifi/bcmdhd.cal_4398
++	echo "pull-firmware.sh: fw-wifi/bcmdhd.cal_4398 = $nvram (the module's calibration Android took)"
++fi
+ echo "pull-firmware.sh: done; userland/build.sh packs what each driver reads into the image's fw/"
+-- 
+2.45.1.windows.1
+

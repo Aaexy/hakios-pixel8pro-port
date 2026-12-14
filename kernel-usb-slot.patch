@@ -1,0 +1,459 @@
+diff --git a/drivers/core/conf b/drivers/core/conf
+index eed49ea..b03fc1b 100644
+--- a/drivers/core/conf
++++ b/drivers/core/conf
+@@ -15,6 +15,9 @@ standard bsd/dev/hakios.stubs.c
+ standard iokit/Kernel/hakios.stubs.cpp iokitcpp
+ 	help    the same, for the calls that are C++ (the display asking whether the GPU is done with a surface)
+ 
++standard bsd/dev/hakios.console_log.c
++	help    /dev/hakios-console: the boot's console log from its start, which init keeps in /var (boot-1.log)
++
+ driver SOCINFO
+ 	file    bsd/dev/hakios.socinfo.c
+ 	help    the chip's identity from the firmware's shared memory: kern.hakios.soc_* (socinfo=1). Any Qualcomm SoC
+diff --git a/drivers/core/hakios.console_log.c b/drivers/core/hakios.console_log.c
+new file mode 100644
+index 0000000..8469461
+--- /dev/null
++++ b/drivers/core/hakios.console_log.c
+@@ -0,0 +1,78 @@
++/*
++ * /dev/hakios-console: the console log of this boot, read-only, from its first character -- the ring the USB serial
++ * port and the usbmux log channel send (osfmk/arm64/loader_return.c: the kernel's lines, launchd's and every daemon's
++ * that logs to the console). For userland to keep it on the phone: init's boot log (userland/src/init.c,
++ * boot_log_after_mount) writes it to /private/var/mobile/Media/hakios-boot/boot-1.log, the boot before as boot-2.log.
++ *
++ * Every open starts at the beginning of the boot. A read gives what there is; with nothing new it waits up to half a
++ * second and returns 0, so a reader just reads again. One reader at a time (a second open is EBUSY).
++ */
++
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/kernel.h>   /* hz */
++#include <sys/conf.h>
++#include <sys/uio.h>
++#include <sys/errno.h>
++#include <miscfs/devfs/devfs.h>
++#include <kern/locks.h>
++#include <libkern/OSAtomic.h>
++
++extern size_t loader_log_copy(uint64_t *cursor, char *out, size_t max);
++
++void hakios_console_log_init(void);
++
++static uint64_t cursor;
++static volatile SInt32 opened;
++static int wait_chan;
++
++static int
++console_open(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
++{
++	if (!OSCompareAndSwap(0, 1, &opened)) {
++		return EBUSY;
++	}
++	cursor = 0;
++	return 0;
++}
++
++static int
++console_close(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
++{
++	opened = 0;
++	return 0;
++}
++
++static int
++console_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
++{
++	char buf[1024];
++	size_t n;
++
++	n = loader_log_copy(&cursor, buf, MIN(sizeof(buf), (size_t)uio_resid(uio)));
++	if (n == 0) {
++		/* nothing new: wait a little (interruptibly) so that the reader does not spin, then report none */
++		(void)tsleep(&wait_chan, PCATCH | PZERO, "hakios-console", hz / 2);
++		n = loader_log_copy(&cursor, buf, MIN(sizeof(buf), (size_t)uio_resid(uio)));
++		if (n == 0) {
++			return 0;
++		}
++	}
++	return uiomove(buf, (int)n, uio);
++}
++
++static const struct cdevsw console_cdevsw = {
++	.d_open = console_open, .d_close = console_close, .d_read = console_read, .d_write = eno_rdwrt,
++	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
++	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
++};
++
++void
++hakios_console_log_init(void)
++{
++	int major = cdevsw_add(-1, &console_cdevsw);
++
++	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0400, "hakios-console") == NULL) {
++		printf("hakios-console: cannot create the device\n");
++	}
++}
+diff --git a/drivers/map b/drivers/map
+index 2df3578..28635ef 100644
+--- a/drivers/map
++++ b/drivers/map
+@@ -63,6 +63,7 @@ core     bsd/dev/hakios.platform.c
+ core     bsd/dev/hakios.stubs.c
+ core     iokit/Kernel/hakios.stubs.cpp
+ core    bsd/dev/hakios.socinfo.c
++core     bsd/dev/hakios.console_log.c
+ power   bsd/dev/hakios.thermal.c
+ power   bsd/dev/hakios.pmic.c
+ power   bsd/dev/hakios.battguard.c
+diff --git a/userland/src/init.c b/userland/src/init.c
+index 1594838..25e2f57 100644
+--- a/userland/src/init.c
++++ b/userland/src/init.c
+@@ -935,6 +935,77 @@ read_whole(const char *path, char *buf, size_t size)
+  */
+ static int var_kept;            /* /private/var is the volume on the flash: what is in it stays */
+ 
++/*
++ * (2026-12-12, the Pixel 8 Pro) The data volume made on the phone, the first time, by Darwin's own newfs_hfs (journaled,
++ * case-sensitive, as Darwin's data volume is): only with ufs_write=1, only when DEV does not mount, and only when neither
++ * of its two HFS Plus volume headers -- 1024 bytes into it, and 1024 bytes before its end -- says H+ or HX, so that
++ * there has never been a volume there. A stretch with a header that does not mount is left as it is: nothing kept on
++ * the flash is ever erased here, the memory filesystem is used instead. Returns 1 when newfs_hfs made one.
++ */
++#define DKIOCGETBLOCKSIZE_  0x40046418UL        /* _IOR('d', 24, uint32_t) */
++#define DKIOCGETBLOCKCOUNT_ 0x40086419UL        /* _IOR('d', 25, uint64_t) */
++
++static int
++hfs_header_at(const unsigned char *p)
++{
++	return p[0] == 'H' && (p[1] == '+' || p[1] == 'X');
++}
++
++static int
++make_data_volume(const char *dev)
++{
++	static unsigned char block[4096];
++	static char newfs[] = "/System/Library/Filesystems/hfs.fs/newfs_hfs";
++	char *argv[] = { newfs, (char *)"-s", (char *)"-J", (char *)"-v", (char *)"Data", (char *)dev, NULL };
++	uint64_t blocks = 0;
++	uint32_t bsize = 0;
++	int fd, status = 0, first, last;
++	pid_t pid;
++
++	fd = open(dev, O_RDONLY, 0);
++	if (fd < 0) {
++		return 0;
++	}
++	if (mini_syscall(SYS_ioctl, fd, (long)DKIOCGETBLOCKSIZE_, (long)&bsize, 0, 0, 0) < 0 ||
++	    mini_syscall(SYS_ioctl, fd, (long)DKIOCGETBLOCKCOUNT_, (long)&blocks, 0, 0, 0) < 0 ||
++	    bsize != sizeof(block) || blocks < 65536) {
++		printf("  %s: its size not known (%u x %llu): no volume made\n", dev, bsize, (unsigned long long)blocks);
++		close(fd);
++		return 0;
++	}
++	if (pread(fd, block, sizeof(block), 0) != (ssize_t)sizeof(block)) {
++		printf("  %s: its first block not read: no volume made\n", dev);
++		close(fd);
++		return 0;
++	}
++	first = hfs_header_at(block + 1024);
++	if (pread(fd, block, sizeof(block), (off_t)((blocks - 1) * sizeof(block))) != (ssize_t)sizeof(block)) {
++		printf("  %s: its last block not read: no volume made\n", dev);
++		close(fd);
++		return 0;
++	}
++	last = hfs_header_at(block + sizeof(block) - 1024);
++	close(fd);
++	if (first || last) {
++		printf("  %s holds an HFS Plus volume (%s header) that does not mount: left as it is\n", dev,
++		    first ? "its first" : "its last");
++		return 0;
++	}
++	printf("  %s: never a volume there (%llu MB): newfs_hfs makes one\n", dev,
++	    (unsigned long long)(blocks * sizeof(block) >> 20));
++	pid = fork();
++	if (pid == 0) {
++		execve(newfs, argv, environ);
++		printf("  %s: %s\n", newfs, strerror(errno));
++		_exit(127);
++	}
++	if (pid < 0 || wait4(pid, &status, 0, NULL) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
++		printf("  newfs_hfs failed (status %#x)\n", status);
++		return 0;
++	}
++	return 1;
++}
++
+ static int
+ mount_data_volume(void)
+ {
+@@ -958,7 +1029,17 @@ mount_data_volume(void)
+ 	memset(&args, 0, sizeof(args));
+ 	args.fspec = dev;
+ 	if (mount("hfs", "/private/var", 0, &args) != 0) {
+-		printf("  HFS Plus from %s: %s; a memory filesystem instead, empty at every boot\n", dev, strerror(errno));
++		int error = errno;
++		const char *write = boot_arg("ufs_write");
++
++		if (error != 2 /* ENOENT: no such node, no write partition */ && write != NULL && strcmp(write, "1") == 0 && make_data_volume(dev)) {
++			if (mount("hfs", "/private/var", 0, &args) == 0) {
++				printf("  /private/var: HFS Plus from %s, made now, kept between boots from here on\n", dev);
++				return 1;
++			}
++			error = errno;
++		}
++		printf("  HFS Plus from %s: %s; a memory filesystem instead, empty at every boot\n", dev, strerror(error));
+ 		return 0;
+ 	}
+ 	printf("  /private/var: HFS Plus from %s, kept between boots\n", dev);
+@@ -1855,6 +1936,69 @@ configure_vnodes(void)
+ 	}
+ }
+ 
++
++/*
++ * The boot's console kept on the data volume (when it is kept between boots): a child copies /dev/hakios-console --
++ * the kernel's lines and every daemon's that logs to the console, from the start of the boot -- into
++ * /private/var/mobile/Media/hakios-boot/boot-1.log; the boot before becomes boot-2.log. Media is what AFC shows, so a
++ * later run with USB can fetch it; Android can read it off the volume too. For a start without the computer, when
++ * nothing reads the console live. boot_log=0 turns it off; at most 64 MB a boot.
++ */
++static void
++boot_log_start(void)
++{
++	static const char dir[] = "/private/var/mobile/Media/hakios-boot";
++	static const char now_log[] = "/private/var/mobile/Media/hakios-boot/boot-1.log";
++	static const char old_log[] = "/private/var/mobile/Media/hakios-boot/boot-2.log";
++	const char *off = boot_arg("boot_log");
++	pid_t pid;
++
++	if (!var_kept || (off != NULL && strcmp(off, "0") == 0)) {
++		return;
++	}
++	mkdir("/private/var/mobile/Media", 0755);
++	mkdir(dir, 0755);
++	(void)rename(now_log, old_log);
++	pid = fork();
++	if (pid == 0) {
++		static char buf[8192];
++		int in = open("/dev/hakios-console", O_RDONLY, 0);
++		int out = open(now_log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
++		unsigned long long total = 0;
++		int dirty = 0;
++		ssize_t n;
++
++		if (in < 0 || out < 0) {
++			printf("  boot log: cannot open %s (%s)\n", in < 0 ? "/dev/hakios-console" : now_log, strerror(errno));
++			_exit(1);
++		}
++		for (;;) {
++			n = read(in, buf, sizeof(buf));
++			if (n < 0) {
++				if (errno == 4 /* EINTR */) {
++					continue;
++				}
++				break;
++			}
++			if (n == 0) {           /* nothing new for half a second: what came is on the volume */
++				if (dirty) {
++					fsync(out);
++					dirty = 0;
++				}
++				continue;
++			}
++			if (total + (unsigned long long)n > (64ull << 20) || write(out, buf, (size_t)n) != n) {
++				break;
++			}
++			total += (unsigned long long)n;
++			dirty = 1;
++		}
++		fsync(out);
++		_exit(0);
++	}
++	printf("  boot log: %s (process %d)%s\n", now_log, pid, pid < 0 ? ": fork failed" : "");
++}
++
+ int
+ main(int argc, char **argv, char **envp)
+ {
+@@ -1891,6 +2035,7 @@ main(int argc, char **argv, char **envp)
+ 	show_system();
+ 	mount_writable();
+ 	restore_var();
++	boot_log_start();
+ 	test_files();
+ 	test_writable();
+ 	test_memory();
+diff --git a/xnu/hakios.patch b/xnu/hakios.patch
+index 11df9a0..819c9c1 100644
+--- a/xnu/hakios.patch
++++ b/xnu/hakios.patch
+@@ -119,10 +119,10 @@ index 4b83160780c3..8997af1f0e1b 100644
+  include $(MakeInc_rule)
+  include $(MakeInc_dir)
+ diff --git a/bsd/conf/files b/bsd/conf/files
+-index 44274016a4cf..cea9532f8663 100644
++index 44274016a4cf..fe3cc5a5d733 100644
+ --- a/bsd/conf/files
+ +++ b/bsd/conf/files
+-@@ -109,6 +109,80 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
++@@ -109,6 +109,81 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
+  bsd/dev/unix_startup.c			standard
+  
+  bsd/dev/monotonic.c optional monotonic
+@@ -131,6 +131,7 @@ index 44274016a4cf..cea9532f8663 100644
+ +bsd/dev/hakios.version.c                 standard
+ +bsd/dev/hakios.platform.c                standard
+ +bsd/dev/hakios.stubs.c                   standard
+++bsd/dev/hakios.console_log.c             standard
+ +bsd/dev/hakios.input.c                   standard
+ +bsd/dev/hakios.net.c                     standard
+ +bsd/dev/hakios.image.c                   standard
+@@ -203,7 +204,7 @@ index 44274016a4cf..cea9532f8663 100644
+  bsd/dev/dev_perfmon.c optional config_perfmon
+  
+  bsd/libkern/crc32.c			standard
+-@@ -155,6 +229,52 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
++@@ -155,6 +230,52 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
+  bsd/miscfs/mockfs/mockfs_fsnode.c	optional mockfs
+  bsd/miscfs/mockfs/mockfs_vfsops.c	optional mockfs
+  bsd/miscfs/mockfs/mockfs_vnops.c	optional mockfs
+@@ -256,7 +257,7 @@ index 44274016a4cf..cea9532f8663 100644
+  
+  bsd/miscfs/routefs/routefs_ops.c	optional routefs
+  
+-@@ -361,6 +481,7 @@ bsd/security/audit/audit_syscalls.c		standard
++@@ -361,6 +482,7 @@ bsd/security/audit/audit_syscalls.c		standard
+  bsd/security/audit/audit_worker.c		optional config_audit
+  
+  bsd/pthread/pthread_shims.c		standard
+@@ -264,7 +265,7 @@ index 44274016a4cf..cea9532f8663 100644
+  bsd/pthread/pthread_priority.c		standard
+  bsd/pthread/pthread_workqueue.c		standard
+  
+-@@ -383,6 +504,7 @@ bsd/kern/kern_debug.c			standard
++@@ -383,6 +505,7 @@ bsd/kern/kern_debug.c			standard
+  bsd/kern/kern_symfile.c			standard
+  bsd/kern/kern_descrip.c			standard
+  bsd/kern/kern_guarded.c			standard
+@@ -526,10 +527,10 @@ index 3e6bffa8c48e..43cffb98bdcc 100644
+  mdevremoveall(void)
+  {
+ diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+-index 4df41ba1f61b..b5a79a02a3f5 100644
++index 4df41ba1f61b..6704040f9418 100644
+ --- a/bsd/kern/bsd_init.c
+ +++ b/bsd/kern/bsd_init.c
+-@@ -147,6 +147,14 @@
++@@ -147,6 +147,15 @@
+  #include <net/if_ether.h>               /* for ether_family_init() */
+  #include <net/if_gif.h>                 /* for gif_init() */
+  #include <miscfs/devfs/devfsdefs.h>     /* for devfs_kernel_mount() */
+@@ -537,6 +538,7 @@ index 4df41ba1f61b..b5a79a02a3f5 100644
+ +#include <sys/hakios.audio.h>
+ +#include <sys/hakios.virtio_blk.h>
+ +#include <sys/hakios.sparse.h>
+++extern void hakios_console_log_init(void);     /* bsd/dev/hakios.console_log.c */
+ +#include <sys/hakios.version.h>
+ +#if APFS
+ +#include <sys/hakios.apfs_check.h>
+@@ -544,7 +546,7 @@ index 4df41ba1f61b..b5a79a02a3f5 100644
+  #include <vm/vm_kern.h>                 /* for kmem_suballoc() */
+  #include <sys/proc_uuid_policy.h>       /* proc_uuid_policy_init() */
+  #include <netinet/flow_divert.h>        /* flow_divert_init() */
+-@@ -490,7 +498,7 @@ bsd_init(void)
++@@ -490,7 +499,7 @@ bsd_init(void)
+  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
+  #endif
+  
+@@ -553,7 +555,7 @@ index 4df41ba1f61b..b5a79a02a3f5 100644
+  
+  #if DEBUG_BSDINIT
+  #define bsd_init_kprintf(x, ...) kprintf("bsd_init: " x, ## __VA_ARGS__)
+-@@ -976,6 +984,15 @@ bsd_init(void)
++@@ -976,6 +985,16 @@ bsd_init(void)
+  
+  		bsd_init_kprintf("calling devfs_kernel_mount\n");
+  		devfs_kernel_mount(mounthere);
+@@ -562,6 +564,7 @@ index 4df41ba1f61b..b5a79a02a3f5 100644
+ +		hakios_audio_init();           /* /dev/hakios-audio */
+ +		hakios_virtio_blk_init();      /* /dev/rvblk0, a disk image of the host (QEMU) */
+ +		hakios_sparse_init();          /* /dev/rsp0, part of an image too big to hold */
+++		hakios_console_log_init();     /* /dev/hakios-console, the boot's console log (init keeps it in /var) */
+ +#if APFS
+ +		/* mounts and walks /dev/rvblk0 once userland has /private/var up */
+ +		hakios_apfs_check_init();
+@@ -583,7 +586,7 @@ index 95192dd62449..b00da803b5b4 100644
+  
+  	/*
+ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+-index 1d71c66629fb..e040aab43375 100644
++index 1d71c66629fb..5d408292153a 100644
+ --- a/bsd/kern/kern_exec.c
+ +++ b/bsd/kern/kern_exec.c
+ @@ -1157,6 +1157,9 @@ SYSCTL_PROC(_vm, OID_AUTO, shared_region_control,
+@@ -849,7 +852,7 @@ index 1d71c66629fb..e040aab43375 100644
+  
+  	/* flag exec has occurred, notify only if it has not failed due to FP Key error */
+  	if (exec_done && ((p->p_lflag & P_LTERM_DECRYPTFAIL) == 0)) {
+-@@ -5586,10 +5711,77 @@ bad:
++@@ -5586,10 +5711,89 @@ bad:
+   * Note:	The argument and environment vectors are user space pointers
+   *		to arrays of user space pointers.
+   */
+@@ -862,6 +865,10 @@ index 1d71c66629fb..e040aab43375 100644
+ + * our window-server library and the tweak loader. launchd refuses to pass DYLD_ variables
+ + * from a job description, which is why the kernel adds this one. Set once by our init (from
+ + * etc/inject.conf) before it hands over to launchd.
+++ *
+++ * (2026-12-12) The NAME "*.app" stands for every program whose path has ".app/" in it: the applications, their
+++ * extensions and SpringBoard -- for a library every application needs (libhakios.kb.dylib: UIKit's keyboard on a
+++ * screen size it does not know).
+ + */
+ +/* 4 KB (11-20): 512 was too small -- the default list is ~460 bytes, and one more line (INJECT_LOG) made init's write
+ + * fail with EINVAL, so NOTHING was inserted: backboardd without our library, the boot logo for ever. init reads 4 KB. */
+@@ -905,6 +912,14 @@ index 1d71c66629fb..e040aab43375 100644
+ +			    strncmp(word, name, namelen) == 0) {
+ +				matched = true;         /* this group names this program; its library is added once */
+ +			}
+++			/* "*.app": any program inside an application's bundle (exec_save_path put its path first in
+++			 * ip_strings, after "executable_path="), its extensions (.appex) included -- leaving those out was
+++			 * tried and changed nothing: the wallpaper's extension misses its check-in as often either way in the
+++			 * first minutes after a boot (2026-12-12) */
+++			if (!matched && (size_t)(p - word) == 5 && strncmp(word, "*.app", 5) == 0 && liblen != 0 &&
+++			    imgp->ip_strings != NULL && strnstr(imgp->ip_strings, ".app/", MAXPATHLEN + 16) != NULL) {
+++				matched = true;
+++			}
+ +		}
+ +		if (matched && liblen != 0 && used + 1 + liblen < size) {
+ +			if (any) {
+@@ -927,7 +942,7 @@ index 1d71c66629fb..e040aab43375 100644
+  	int error = 0;
+  	int     ptr_size = (imgp->ip_flags & IMGPF_WAS_64BIT_ADDR) ? 8 : 4;
+  	int new_ptr_size = (imgp->ip_flags & IMGPF_IS_64BIT_ADDR) ? 8 : 4;
+-@@ -5759,6 +5951,33 @@ exec_extract_strings(struct image_params *imgp)
++@@ -5759,6 +5963,33 @@ exec_extract_strings(struct image_params *imgp)
+  		imgp->ip_envc++;
+  	}
+  
+@@ -961,7 +976,7 @@ index 1d71c66629fb..e040aab43375 100644
+  	/* Save space for envv[] NULL terminator */
+  	if (imgp->ip_argspace < new_ptr_size) {
+  		error = E2BIG;
+-@@ -6636,7 +6855,23 @@ handle_mac_transition:
++@@ -6636,7 +6867,23 @@ handle_mac_transition:
+  	}
+  
+  	/* Update the process' identity version and set the security token */
+@@ -986,7 +1001,7 @@ index 1d71c66629fb..e040aab43375 100644
+  	task_set_uniqueid(task);
+  	set_security_token_task_internal(p, task);
+  
+-@@ -7538,6 +7773,11 @@ process_signature(proc_t p, struct image_params *imgp)
++@@ -7538,6 +7785,11 @@ process_signature(proc_t p, struct image_params *imgp)
+  	}
+  
+  done:

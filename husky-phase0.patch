@@ -1,0 +1,681 @@
+From cd17c55ee3275bec11bb583291afe2a72aab7ca2 Mon Sep 17 00:00:00 2001
+From: husky-port <husky-port@localhost>
+Date: Fri, 11 Dec 2026 20:02:29 -0500
+Subject: [PATCH 1/2] phase 0: the Pixel 8 Pro's memory and storage facts,
+ pulled and read out
+
+pull-boot-info.sh also pulls, as root and reading only, LUN 0's size and
+controller, userdata's partition and the first six blocks of sda (the GPT),
+through a small script pushed to the phone rather than three levels of
+quoting. tools/husky-facts.py reads fdt.dtb and those: the memory banks and
+the placed /reserved-memory regions against zuma-husky.dts (a region's name
+may come twice: gsa), HakiOS's own regions checked against them, and the
+values tools/husky_install.py wants, checked against the GPT header, its
+CRCs, sysfs and carve.py's assumptions. It prints and changes nothing.
+tests/husky-facts-test.py tries it on made-up trees and tables, one of them
+built from the Pixel 8's own storage numbers.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pull-boot-info.sh         |  34 +++-
+ pull-firmware.sh          |   2 +-
+ tests/husky-facts-test.py | 176 +++++++++++++++++++
+ tools/husky-facts.py      | 360 ++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 568 insertions(+), 4 deletions(-)
+ create mode 100644 tests/husky-facts-test.py
+ create mode 100644 tools/husky-facts.py
+
+diff --git a/pull-boot-info.sh b/pull-boot-info.sh
+index 637dc05..5e82fd0 100755
+--- a/pull-boot-info.sh
++++ b/pull-boot-info.sh
+@@ -1,5 +1,5 @@
+ #!/bin/bash
+-# What the Pixel 8's own Android says about how it boots: the facts the first HakiOS boot needs and that its device
++# What the Pixel 8 Pro's own Android says about how it boots: the facts the first HakiOS boot needs and that its device
+ # tree does not hold. Run it on a machine where adb reaches the phone (Windows' Git Bash with platform-tools,
+ # docs/windows.md; not WSL2, which has no USB), with the phone in Android, USB debugging on, and root answering
+ # `su -c` (Magisk, KernelSU) for the parts marked (root).
+@@ -12,7 +12,13 @@
+ #   iomem.txt            /proc/iomem (root): the memory map Linux was given
+ #   boot.head            the first 8 KiB of the active slot's boot partition (root): the header and the kernel's
+ #   vendor_boot.head     ... and of vendor_boot: page size, where the device tree and the vendor ramdisks are
++#   storage.txt          (root) LUN 0 (sda): its block size and size, the UFS controller it hangs from, and userdata's
++#                        partition number, first block and size -- the facts tools/husky_install.py wants
++#   gpt-sda-head.bin     (root) sda's first 6 blocks of 4096: the protective MBR, the GPT header and its entries
++#                        (carries the disk's and partitions' GUIDs: kept out of git with the rest of boot-info/)
+ #   summary.txt          what of all that matters, read out (pull-boot-info.py)
++#   facts.txt            the memory banks, the reserved regions and the storage facts, set against zuma-husky.dts and
++#                        tools/husky_install.py (tools/husky-facts.py): what to send with a question
+ #
+ # Root reads go through /data/local/tmp/hakios-info, which is made world-readable, pulled and removed again, as
+ # devices/redwood/pull-firmware-root.sh does. Nothing else on the phone is changed: dd only ever READS a partition.
+@@ -39,11 +45,33 @@ cat /proc/iomem > $S/iomem.txt
+ dd if=/dev/block/by-name/boot$slot of=$S/boot.head bs=4096 count=2 2>/dev/null
+ dd if=/dev/block/by-name/vendor_boot$slot of=$S/vendor_boot.head bs=4096 count=2 2>/dev/null
+ chmod -R a+rX $S\"'" || echo "pull-boot-info.sh: su did not answer: only what the shell can read is pulled"
+-for f in fdt.dtb bldrlog.txt last_bldrlog.txt iomem.txt boot.head vendor_boot.head; do
++# the storage facts: a small script pushed and run as root (no shell quoting three levels deep); it only reads
++cat > "$out/.storage.sh" <<'STORAGE'
++S=/data/local/tmp/hakios-info
++mkdir -p $S
++{
++	echo "sda_logical_block_size $(cat /sys/class/block/sda/queue/logical_block_size)"
++	echo "sda_size_512 $(cat /sys/class/block/sda/size)"
++	echo "sda_device $(readlink -f /sys/class/block/sda/device)"
++	u=$(readlink -f /dev/block/by-name/userdata); n=${u##*/}
++	echo "userdata_node $u"
++	echo "userdata_partition $(cat /sys/class/block/$n/partition)"
++	echo "userdata_start_512 $(cat /sys/class/block/$n/start)"
++	echo "userdata_size_512 $(cat /sys/class/block/$n/size)"
++	echo "sda_partitions $(ls -d /sys/class/block/sda/sda* | wc -l)"
++} > $S/storage.txt
++dd if=/dev/block/sda of=$S/gpt-sda-head.bin bs=4096 count=6 2>/dev/null
++chmod -R a+rX $S
++STORAGE
++adb push "$out/.storage.sh" /data/local/tmp/hakios-storage.sh >/dev/null && rm -f "$out/.storage.sh"
++adb shell "su -c 'sh /data/local/tmp/hakios-storage.sh'" || echo "pull-boot-info.sh: su did not answer: no storage facts"
++adb shell rm -f /data/local/tmp/hakios-storage.sh
++for f in fdt.dtb bldrlog.txt last_bldrlog.txt iomem.txt boot.head vendor_boot.head storage.txt gpt-sda-head.bin; do
+ 	adb pull "$S/$f" "$out/$f" >/dev/null 2>&1 || echo "pull-boot-info.sh: $f: not read"
+ done
+ adb shell "su -c 'rm -rf $S'" >/dev/null 2>&1 || true
+ [ -s "$out/fdt.dtb" ] || adb pull /sys/firmware/fdt "$out/fdt.dtb" >/dev/null 2>&1 || true
+ 
+ python3 "$here/pull-boot-info.py" "$out" | tee "$out/summary.txt"
+-echo "pull-boot-info.sh: wrote $out/ (send summary.txt and bldrlog.txt along with a question)"
++python3 "$here/tools/husky-facts.py" "$out" > "$out/facts.txt" || true
++echo "pull-boot-info.sh: wrote $out/ (send summary.txt, facts.txt and bldrlog.txt along with a question)"
+diff --git a/pull-firmware.sh b/pull-firmware.sh
+index e55c2ba..4af6889 100755
+--- a/pull-firmware.sh
++++ b/pull-firmware.sh
+@@ -1,5 +1,5 @@
+ #!/bin/bash
+-# devices/husky/pull-firmware.sh (make firmware DEVICE=husky): the Pixel 8's firmware off its own Android, into the
++# devices/husky/pull-firmware.sh (make firmware DEVICE=husky): the Pixel 8 Pro's firmware (the Pixel 8's list: names to check on husky) off its own Android, into the
+ # folders userland/build.sh packs into the image's fw/ -- never into git (the vendor's files: tools/provenance-check.py).
+ #
+ #   ../fw-gpu      mali_csffw-*.bin                    the Mali-G715's CSF firmware (drivers/gpu: fw/mali_csffw-r54p2.bin)
+diff --git a/tests/husky-facts-test.py b/tests/husky-facts-test.py
+new file mode 100644
+index 0000000..1b97e78
+--- /dev/null
++++ b/tests/husky-facts-test.py
+@@ -0,0 +1,176 @@
++#!/usr/bin/env python3
++"""tools/husky-facts.py tried on made-up boot-info directories, with no phone.
++
++usage: devices/husky/tests/husky-facts-test.py
++
++  1. a device tree with zuma-husky.dts's own banks and regions: it must say the DTS matches;
++  2. one with 12 GiB in six banks, a region moved, one added and one over the display slots: it must say what to change
++     (CONFIG_NR_DRAM_BANKS=6, the moved and the new region, the overlap) and that the DTS does not match;
++  3. a GPT made with the Pixel 8's own numbers (devices/shiba's shiba_install.py, read off a Pixel 8): it must give
++     back exactly those numbers;
++  4. the same with userdata not the last partition: it must refuse.
++"""
++import os
++import re
++import struct
++import subprocess
++import sys
++import tempfile
++import uuid
++import zlib
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++TOOL = os.path.join(os.path.dirname(HERE), 'tools', 'husky-facts.py')
++DTS = os.path.join(os.path.dirname(HERE), 'u-boot', 'files', 'dts', 'upstream', 'src', 'arm64', 'exynos', 'google',
++                   'zuma-husky.dts')
++OURS = ('hakios-payload', 'hakios-display', 'splash')
++
++
++# ---- a flattened device tree, written -------------------------------------------------------------------------------
++
++def fdt(tree):
++    """TREE: (name, {prop: bytes}, [children]) -> the blob."""
++    strings, offsets, body = bytearray(), {}, bytearray()
++
++    def name_off(n):
++        if n not in offsets:
++            offsets[n] = len(strings)
++            strings.extend(n.encode() + b'\0')
++        return offsets[n]
++
++    def pad():
++        while len(body) % 4:
++            body.append(0)
++
++    def node(t):
++        name, props, children = t
++        body.extend(struct.pack('>I', 1) + name.encode() + b'\0')
++        pad()
++        for k, v in props.items():
++            body.extend(struct.pack('>III', 3, len(v), name_off(k)) + v)
++            pad()
++        for c in children:
++            node(c)
++        body.extend(struct.pack('>I', 2))
++
++    node(tree)
++    body.extend(struct.pack('>I', 9))
++    off_rsv = 40
++    rsv = b'\0' * 16
++    off_struct = off_rsv + len(rsv)
++    off_strings = off_struct + len(body)
++    total = off_strings + len(strings)
++    head = struct.pack('>IIIIIIIIII', 0xd00dfeed, total, off_struct, off_strings, off_rsv, 17, 16, 0, len(strings), len(body))
++    return head + rsv + bytes(body) + bytes(strings)
++
++
++def u32(*v):
++    return struct.pack('>%dI' % len(v), *v)
++
++
++def reg(base, size):
++    return u32(base >> 32, base & 0xffffffff, size >> 32, size & 0xffffffff)
++
++
++def dts_now():
++    """The DTS's banks and Android regions, read here with a regex of this test's own."""
++    text = open(DTS, encoding='utf-8').read()
++    m = re.search(r'memory@[0-9a-f]+ \{.*?reg = (.*?);', text, re.S)
++    banks = [(int(a, 16) << 32 | int(b, 16), int(c, 16) << 32 | int(d, 16))
++             for a, b, c, d in re.findall(r'<0x([0-9a-f]+) 0x([0-9a-f]+) 0x([0-9a-f]+) 0x([0-9a-f]+)>', m.group(1))]
++    rm = text[text.index('reserved-memory {'):]
++    regions = [(n, int(a, 16) << 32 | int(b, 16), int(c, 16) << 32 | int(d, 16)) for n, a, b, c, d in
++               re.findall(r'\n\t\t([A-Za-z0-9_,.\-]+)@[0-9a-f]+ \{\s*reg = <0x([0-9a-f]+) 0x([0-9a-f]+) 0x([0-9a-f]+) 0x([0-9a-f]+)>', rm)]
++    return banks, [r for r in regions if r[0] not in OURS]
++
++
++def tree(banks, regions, dynamic=()):
++    rm_children = [('%s@%x' % (n, b), {'reg': reg(b, s), 'no-map': b''}, []) for n, b, s in regions]
++    rm_children += [(n, {'size': u32(0, size), 'alloc-ranges': reg(*rng)}, []) for n, size, rng in dynamic]
++    return ('', {'#address-cells': u32(2), '#size-cells': u32(2)}, [
++        ('memory@%x' % banks[0][0], {'device_type': b'memory\0', 'reg': b''.join(reg(b, s) for b, s in banks)}, []),
++        ('reserved-memory', {'#address-cells': u32(2), '#size-cells': u32(2), 'ranges': b''}, rm_children),
++    ])
++
++
++# ---- a GPT, written -----------------------------------------------------------------------------------------------
++
++def gpt(bs, lun_blocks, count, entries_lba, first_usable, last_usable, parts):
++    """sda's first 6 blocks: PARTS [(entry number, name, first, last)]."""
++    table = bytearray(count * 128)
++    for n, name, first, last in parts:
++        e = uuid.UUID('0fc63daf-8483-4772-8e79-3d69d8477de4').bytes_le + uuid.uuid4().bytes_le
++        e += struct.pack('<QQQ', first, last, 0) + name.encode('utf-16-le').ljust(72, b'\0')
++        table[(n - 1) * 128:n * 128] = e
++    h = bytearray(struct.pack('<8sIIIIQQQQ16sQIII', b'EFI PART', 0x10000, 92, 0, 0, 1, lun_blocks - 1, first_usable,
++                              last_usable, uuid.uuid4().bytes_le, entries_lba, count, 128, zlib.crc32(bytes(table))))
++    h[16:20] = struct.pack('<I', zlib.crc32(bytes(h)))
++    d = bytearray(6 * bs)
++    d[bs:bs + 92] = h
++    d[entries_lba * bs:entries_lba * bs + len(table)] = table
++    return bytes(d)
++
++
++def run(info):
++    r = subprocess.run([sys.executable, '-I', TOOL, info, '--install', os.devnull], capture_output=True, text=True)
++    if r.returncode:
++        print(r.stderr)
++    return r.stdout
++
++
++def check(label, text, wanted, unwanted=()):
++    bad = [w for w in wanted if w not in text] + ['(unwanted) ' + u for u in unwanted if u in text]
++    print('%-62s %s' % (label, 'ok' if not bad else 'FAILED: ' + '; '.join(bad)))
++    if bad:
++        print(text)
++    return not bad
++
++
++def main():
++    ok = True
++    banks, regions = dts_now()
++    with tempfile.TemporaryDirectory() as t:
++        # 1
++        open(os.path.join(t, 'fdt.dtb'), 'wb').write(fdt(tree(banks, regions)))
++        out = run(t)
++        ok &= check('1. the DTS\'s own map: it matches', out,
++                    ['zuma-husky.dts already has these banks', 'copies every placed region', 'VERDICT, memory: zuma-husky.dts matches',
++                     'hakios-display  0x0eb000000 +0x2e08000: free'], ['overlaps'])
++        # 2
++        big = banks + [(0xa00000000, 0x80000000), (0xa80000000, 0x80000000)]
++        moved = [(n, b + 0x100000 if n == 'tpu_fw' else b, s) for n, b, s in regions]
++        moved.append(('new_region', 0xec000000, 0x200000))           # inside the display slots
++        open(os.path.join(t, 'fdt.dtb'), 'wb').write(fdt(tree(big, moved, [('cma_dyn', 0x1000000, (0x880000000, 0x80000000))])))
++        out = run(t)
++        ok &= check('2. 12 GiB, a region moved, one new over the slots', out,
++                    ['6 banks, 12.00 GiB', 'CONFIG_NR_DRAM_BANKS=6', '<0xa 0x80000000 0x0 0x80000000>',
++                     'placed elsewhere or sized otherwise on this phone', 'tpu_fw', 'not in zuma-husky.dts (add them, no-map):', 'new_region',
++                     'overlaps new_region', 'does NOT match yet', 'cma_dyn'])
++        os.remove(os.path.join(t, 'fdt.dtb'))
++        # 3: the Pixel 8's numbers (shiba_install.py at 7770bd0)
++        P8 = dict(BS=4096, LUN0_BLOCKS=31196160, GPT_ENTRIES=34, GPT_ENTRIES_LBA=2, GPT_FIRST_USABLE=6,
++                  GPT_LAST_USABLE=31196154, USERDATA_ENTRY=34, USERDATA_FIRST=2449894, DARWIN_ENTRY=35)
++        parts = [(i, 'p%d' % i, 6 + i * 1000, 6 + i * 1000 + 999) for i in range(1, 34)]
++        parts.append((34, 'userdata', 2449894, 31196154))
++        open(os.path.join(t, 'gpt-sda-head.bin'), 'wb').write(gpt(4096, 31196160, 34, 2, 6, 31196154, parts))
++        open(os.path.join(t, 'storage.txt'), 'w').write(
++            'sda_logical_block_size 4096\nsda_size_512 %d\nsda_device /sys/devices/platform/13200000.ufs/host0/target0:0:0/0:0:0:0\n'
++            'userdata_node /dev/block/sda34\nuserdata_partition 34\nuserdata_start_512 %d\nuserdata_size_512 %d\n' %
++            (31196160 * 8, 2449894 * 8, (31196154 + 1 - 2449894) * 8))
++        out = run(t)
++        ok &= check('3. the Pixel 8\'s GPT: its own numbers back', out,
++                    ['%s = %d' % kv for kv in P8.items()] + ["UFS_HOST = '13200000.ufs'", 'VERDICT, storage: consistent'],
++                    ['do NOT'])
++        # 4: userdata not last
++        parts[-1] = (34, 'userdata', 2449894, 31000000)
++        parts.append((35, 'after', 31000001, 31196154))
++        open(os.path.join(t, 'gpt-sda-head.bin'), 'wb').write(gpt(4096, 31196160, 64, 2, 6, 31196154, parts))
++        out = run(t)
++        ok &= check('4. userdata not the last partition: refused', out,
++                    ['VERDICT, storage: do NOT', 'not the last partition', 'not the last used entry'])
++    print('husky-facts-test: %s' % ('all passed' if ok else 'FAILED'))
++    sys.exit(0 if ok else 1)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/tools/husky-facts.py b/tools/husky-facts.py
+new file mode 100644
+index 0000000..3a292ee
+--- /dev/null
++++ b/tools/husky-facts.py
+@@ -0,0 +1,360 @@
++#!/usr/bin/env python3
++"""The Pixel 8 Pro's memory and storage facts, read out of what pull-boot-info.sh pulled, against what the port assumes.
++
++usage: devices/husky/tools/husky-facts.py devices/husky/boot-info [--dts ZUMA-HUSKY.DTS] [--install HUSKY_INSTALL.PY]
++
++From boot-info/fdt.dtb (the tree Android was started with):
++  - the memory@ banks: zuma-husky.dts's memory@80000000 node as it should be, and CONFIG_NR_DRAM_BANKS;
++  - /reserved-memory: every region the bootloader placed (a reg), set against the ones zuma-husky.dts copies; the regions
++    Linux places itself (size and alloc-ranges) are listed apart: they are not placed yet when U-Boot runs;
++  - HakiOS's own regions (the payload, the display slots, the splash) checked: inside a bank, clear of every placed
++    region, and where an alloc-range could put something, said.
++From boot-info/storage.txt and gpt-sda-head.bin: the values of tools/husky_install.py (LUN0_BLOCKS ... DARWIN_ENTRY),
++checked against each other (the GPT header, sysfs) and against what carve.py assumes (userdata the last partition, up to
++the last usable block).
++
++It prints, and changes nothing: the lines it prints are what to put in those two files once read and understood.
++"""
++import os
++import re
++import struct
++import sys
++import uuid
++import zlib
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++DEVICE = os.path.dirname(HERE)
++DTS = os.path.join(DEVICE, 'u-boot', 'files', 'dts', 'upstream', 'src', 'arm64', 'exynos', 'google', 'zuma-husky.dts')
++INSTALL = os.path.join(HERE, 'husky_install.py')
++OURS = ('hakios-payload', 'hakios-display', 'splash')      # zuma-husky.dts's regions that are HakiOS's, not Android's
++
++
++# ---- a flattened device tree, read ------------------------------------------------------------------------------
++
++class Node:
++    def __init__(self, name, parent=None):
++        self.name, self.parent, self.props, self.children = name, parent, {}, []
++
++    def child(self, name):
++        for c in self.children:
++            if c.name == name:
++                return c
++        return None
++
++    def cells(self, which, default):
++        v = self.props.get(which)
++        return struct.unpack('>I', v)[0] if v is not None and len(v) == 4 else default
++
++
++def read_fdt(path):
++    d = open(path, 'rb').read()
++    magic, total, off_struct, off_strings = struct.unpack_from('>IIII', d, 0)
++    if magic != 0xd00dfeed:
++        raise ValueError('%s: not a flattened device tree (magic %08x)' % (path, magic))
++    if total > len(d):
++        raise ValueError('%s: cut short (%d of %d bytes)' % (path, len(d), total))
++    pos, node, root = off_struct, None, None
++    while True:
++        tag = struct.unpack_from('>I', d, pos)[0]
++        pos += 4
++        if tag == 1:                                            # FDT_BEGIN_NODE
++            end = d.index(b'\0', pos)
++            name = d[pos:end].decode('ascii', 'replace')
++            pos = (end + 4) & ~3
++            new = Node(name, node)
++            if node is None:
++                root = new
++            else:
++                node.children.append(new)
++            node = new
++        elif tag == 2:                                          # FDT_END_NODE
++            node = node.parent
++        elif tag == 3:                                          # FDT_PROP
++            length, nameoff = struct.unpack_from('>II', d, pos)
++            pos += 8
++            end = d.index(b'\0', off_strings + nameoff)
++            node.props[d[off_strings + nameoff:end].decode('ascii', 'replace')] = d[pos:pos + length]
++            pos = (pos + length + 3) & ~3
++        elif tag == 4:                                          # FDT_NOP
++            continue
++        elif tag == 9:                                          # FDT_END
++            return root
++        else:
++            raise ValueError('%s: unknown tag %d at %#x' % (path, tag, pos - 4))
++
++
++def regs(value, ac, sc):
++    """[(base, size)] of a reg property, ac address cells and sc size cells an entry."""
++    words = struct.unpack('>%dI' % (len(value) // 4), value)
++    out, step = [], ac + sc
++    for i in range(0, len(words) - step + 1, step):
++        base = size = 0
++        for w in words[i:i + ac]:
++            base = base << 32 | w
++        for w in words[i + ac:i + step]:
++            size = size << 32 | w
++        out.append((base, size))
++    return out
++
++
++def cell_pairs(n):
++    return '0x%x 0x%08x' % (n >> 32, n & 0xffffffff)
++
++
++# ---- what zuma-husky.dts says now ----------------------------------------------------------------------------------
++
++def dts_regions(path):
++    """[(name, base, size)] of the /reserved-memory children of zuma-husky.dts with a plain reg (a name may come twice:
++    gsa@90200000 and gsa@905ff000), and its memory banks."""
++    text = open(path, encoding='utf-8').read()
++    start = text.index('reserved-memory {')
++    body = text[start:]
++    found = []
++    for m in re.finditer(r'\n\t\t([A-Za-z0-9_,.\-]+)@([0-9a-f]+) \{(.*?)\n\t\t\};', body, re.S):
++        r = re.search(r'reg = <0x([0-9a-f]+) 0x([0-9a-f]+) 0x([0-9a-f]+) (0x[0-9a-f]+|\([^)]*\))>', m.group(3))
++        if not r:
++            continue
++        low = r.group(4)
++        if low.startswith('0x'):
++            low = int(low, 16)
++        else:                                               # (1344 * 2992 * 4): a product of numbers, nothing else
++            if not re.fullmatch(r'\(\s*\d+(\s*\*\s*\d+)*\s*\)', low):
++                raise ValueError('%s: a size this does not read: %s' % (path, low))
++            low = 1
++            for n in re.findall(r'\d+', r.group(4)):
++                low *= int(n)
++        found.append((m.group(1), int(r.group(1), 16) << 32 | int(r.group(2), 16), (int(r.group(3), 16) << 32) + low))
++    banks = []
++    m = re.search(r'memory@[0-9a-f]+ \{.*?reg = (.*?);', text, re.S)
++    if m:
++        for b in re.finditer(r'<0x([0-9a-f]+) 0x([0-9a-f]+) 0x([0-9a-f]+) 0x([0-9a-f]+)>', m.group(1)):
++            banks.append((int(b.group(1), 16) << 32 | int(b.group(2), 16), int(b.group(3), 16) << 32 | int(b.group(4), 16)))
++    return found, banks
++
++
++# ---- memory ------------------------------------------------------------------------------------------------------
++
++def memory_report(fdt_path, dts_path, out):
++    root = read_fdt(fdt_path)
++    ac, sc = root.cells('#address-cells', 2), root.cells('#size-cells', 1)
++    banks = []
++    for n in root.children:
++        if n.name.split('@')[0] == 'memory' and n.props.get('device_type', b'').rstrip(b'\0') == b'memory' and 'reg' in n.props:
++            banks += [b for b in regs(n.props['reg'], ac, sc) if b[1]]
++    banks.sort()
++    total = sum(s for _b, s in banks)
++    out.append('== Memory (fdt.dtb)')
++    out.append('%d banks, %.2f GiB in all:' % (len(banks), total / 2**30))
++    for b, s in banks:
++        out.append('  %#011x .. %#011x  %6d MiB' % (b, b + s, s >> 20))
++    dts_reserved, dts_banks = dts_regions(dts_path)
++    if banks == dts_banks:
++        out.append('zuma-husky.dts already has these banks.')
++    else:
++        out.append('zuma-husky.dts has %d banks (%.2f GiB): replace its memory@80000000 node with' %
++                   (len(dts_banks), sum(s for _b, s in dts_banks) / 2**30))
++        out.append('\tmemory@%x {' % banks[0][0] if banks else '\tmemory {')
++        out.append('\t\tdevice_type = "memory";')
++        rows = ['<%s %s>' % (cell_pairs(b), cell_pairs(s)) for b, s in banks]
++        out.append('\t\treg = ' + (',\n\t\t      '.join(rows)) + ';')
++        out.append('\t};')
++        out.append('and in u-boot/files/configs/hakios_husky_defconfig: CONFIG_NR_DRAM_BANKS=%d' % len(banks))
++    largest = max(banks, key=lambda bs: (bs[1], bs[0])) if banks else None
++    if largest:
++        out.append('U-Boot runs in the largest bank, the highest of equals (zuma.patch): %#x, %d MiB' % (largest[0], largest[1] >> 20))
++
++    rm = root.child('reserved-memory')
++    placed, dynamic = [], []
++    if rm is not None:
++        rac, rsc = rm.cells('#address-cells', ac), rm.cells('#size-cells', sc)
++        for c in rm.children:
++            name = c.name.split('@')[0]
++            if 'reg' in c.props:
++                for b, s in regs(c.props['reg'], rac, rsc):
++                    if s:
++                        placed.append((name, b, s, 'no-map' in c.props))
++            elif 'size' in c.props:
++                size = regs(c.props['size'], 0, rsc)[0][1] if len(c.props['size']) == 4 * rsc else 0
++                ranges = regs(c.props['alloc-ranges'], rac, rsc) if 'alloc-ranges' in c.props else []
++                dynamic.append((name, size, ranges))
++    out.append('')
++    out.append('== /reserved-memory (fdt.dtb): %d placed regions, %d that Linux places itself' % (len(placed), len(dynamic)))
++    placed.sort(key=lambda r: r[1])
++    android = {(n, b, sz) for n, b, sz in dts_reserved if n not in OURS}
++    here = {(n, b, sz) for n, b, sz, _nm in placed}
++    nomap = {(n, b, sz): nm for n, b, sz, nm in placed}
++    same = sorted(here & android, key=lambda r: r[1])
++    only_here, only_dts = sorted(here - android, key=lambda r: r[1]), sorted(android - here, key=lambda r: r[1])
++    moved, new, gone = [], [], []
++    for r in only_here:                     # the same name once on each side: the region moved or changed size
++        a = [d for d in only_dts if d[0] == r[0]]
++        if len(a) == 1 and sum(1 for h in only_here if h[0] == r[0]) == 1:
++            moved.append('  %-24s %#011x +%#x here; zuma-husky.dts: %#011x +%#x' % (r[0], r[1], r[2], a[0][1], a[0][2]))
++            only_dts.remove(a[0])
++        else:
++            new.append('  %-24s %#011x +%#x%s' % (r[0], r[1], r[2], '' if nomap[r] else '  (not no-map in Android: no-map here)'))
++    gone = ['%s@%x' % (n, b) for n, b, _sz in only_dts]
++    out.append('the same as in zuma-husky.dts: %d (%s)' % (len(same), ', '.join('%s@%x' % (n, b) for n, b, _sz in same) or '-'))
++    if moved:
++        out.append('placed elsewhere or sized otherwise on this phone (change them in zuma-husky.dts):')
++        out += moved
++    if new:
++        out.append('not in zuma-husky.dts (add them, no-map):')
++        out += new
++    if gone:
++        out.append('in zuma-husky.dts but not in this phone\'s tree (take them out): ' + ', '.join(gone))
++    if not (moved or new or gone):
++        out.append('zuma-husky.dts copies every placed region of this phone as it is.')
++    if moved or new or gone:
++        out.append('the whole "from the Android device tree" part of zuma-husky.dts, for this phone:')
++        for name, b, sz, _nm in placed:
++            out.append('\t\t%s@%x {\n\t\t\treg = <%s %s>;\n\t\t\tno-map;\n\t\t};' % (name, b, cell_pairs(b), cell_pairs(sz)))
++    if dynamic:
++        out.append('placed by Linux (by size%s): not a concern for U-Boot, listed for the record:' %
++                   (', within alloc-ranges' if any(r for _n, _s, r in dynamic) else ''))
++        for name, size, ranges in dynamic:
++            out.append('  %-24s %#x%s' % (name, size, ('  in ' + ', '.join('%#x+%#x' % r for r in ranges)) if ranges else ''))
++
++    out.append('')
++    out.append('== HakiOS\'s own regions')
++    bad = 0
++    for name, b, s in [r for r in dts_reserved if r[0] in OURS]:
++        problems = []
++        if not any(bb <= b and b + s <= bb + bs for bb, bs in banks):
++            problems.append('NOT inside one memory bank')
++        for other, ob, os_, _n in placed:
++            if b < ob + os_ and ob < b + s:
++                problems.append('overlaps %s (%#x +%#x)' % (other, ob, os_))
++        if b + s > 1 << 32:
++            problems.append('above 4 GiB (the display engine addresses 32 bits)')
++        bad += bool(problems)
++        out.append('  %-15s %#011x +%#x: %s' % (name, b, s, '; '.join(problems) if problems else 'free on this phone'))
++    if banks:
++        ok = not (bad or moved or gone or new) and banks == dts_banks
++        out.append('')
++        out.append('VERDICT, memory: ' + ('zuma-husky.dts matches this phone: define HUSKY_MEMORY_CHECKED (add '
++                                          '`#define HUSKY_MEMORY_CHECKED` before its #ifndef)' if ok else
++                                          'zuma-husky.dts does NOT match yet: make the changes above first'))
++
++
++# ---- storage -----------------------------------------------------------------------------------------------------
++
++def storage_report(info_dir, install_path, out):
++    out.append('')
++    out.append('== Storage (storage.txt, gpt-sda-head.bin)')
++    sp, gp = os.path.join(info_dir, 'storage.txt'), os.path.join(info_dir, 'gpt-sda-head.bin')
++    if not (os.path.isfile(sp) and os.path.isfile(gp)):
++        out.append('not pulled (pull-boot-info.sh with root): nothing to say')
++        return
++    facts = {}
++    for line in open(sp, encoding='utf-8', errors='replace'):
++        k, _, v = line.strip().partition(' ')
++        facts[k] = v.strip()
++    bs = int(facts.get('sda_logical_block_size') or 0)
++    d = open(gp, 'rb').read()
++    problems = []
++    if bs not in (512, 4096):
++        out.append('sda\'s block size %r: not one this reads' % facts.get('sda_logical_block_size'))
++        return
++    h = d[bs:bs + 92]
++    if len(h) < 92 or h[:8] != b'EFI PART':
++        out.append('gpt-sda-head.bin: no GPT header at block 1 (%r)' % h[:8])
++        return
++    (rev, hsize, hcrc, _r, my_lba, alt_lba, first_usable, last_usable, _guid, entries_lba, count, esize,
++     ecrc) = struct.unpack_from('<IIIIQQQQ16sQIII', h, 8)
++    hh = bytearray(d[bs:bs + hsize])
++    hh[16:20] = b'\0\0\0\0'
++    if zlib.crc32(bytes(hh)) != hcrc:
++        problems.append('the GPT header\'s CRC does not match')
++    table = d[entries_lba * bs:entries_lba * bs + count * esize]
++    if len(table) < count * esize:
++        problems.append('the entries run past the 6 blocks pulled (%d entries of %d at LBA %d)' % (count, esize, entries_lba))
++    elif zlib.crc32(table) != ecrc:
++        problems.append('the entries\' CRC does not match')
++    entries = []
++    for i in range(min(count, len(table) // esize)):
++        e = table[i * esize:(i + 1) * esize]
++        type_guid = uuid.UUID(bytes_le=e[:16])
++        first, last = struct.unpack_from('<QQ', e, 32)
++        name = e[56:128].decode('utf-16-le', 'replace').split('\0')[0]
++        entries.append((i + 1, type_guid, first, last, name))
++    used = [e for e in entries if e[1].int]
++    lun_blocks = int(facts.get('sda_size_512') or 0) * 512 // bs
++    if lun_blocks and alt_lba != lun_blocks - 1:
++        problems.append('the backup header is at LBA %d, not the last block (%d)' % (alt_lba, lun_blocks - 1))
++    user = [e for e in used if e[4] == 'userdata']
++    if len(user) != 1:
++        problems.append('%d entries named userdata' % len(user))
++        user_entry = user_first = None
++    else:
++        n, _t, user_first, user_last, _name = user[0]
++        user_entry = n
++        if facts.get('userdata_partition') and int(facts['userdata_partition']) != n:
++            problems.append('sysfs says userdata is partition %s, the table entry %d' % (facts['userdata_partition'], n))
++        if facts.get('userdata_start_512') and int(facts['userdata_start_512']) * 512 // bs != user_first:
++            problems.append('sysfs puts userdata at block %d, the table at %d' %
++                            (int(facts['userdata_start_512']) * 512 // bs, user_first))
++        if user_last != last_usable:
++            problems.append('userdata ends at %d, not the last usable block %d: carve.py takes darwin from its end' %
++                            (user_last, last_usable))
++        if max(e[3] for e in used) != user_last:
++            problems.append('userdata is not the last partition on the unit')
++    out.append('LUN 0: %d blocks of %d (%.1f GiB); GPT revision %#x, %d entries of %d bytes at LBA %d (%d used), '
++               'usable %d..%d' % (lun_blocks, bs, lun_blocks * bs / 2**30, rev, count, esize, entries_lba, len(used),
++                                  first_usable, last_usable))
++    if user_entry:
++        out.append('userdata: entry %d (sda%d), blocks %d..%d (%.1f GiB)' %
++                   (user_entry, user_entry, user_first, last_usable, (last_usable + 1 - user_first) * bs / 2**30))
++    out.append('the UFS controller: %s' % facts.get('sda_device', '?'))
++    host = re.search(r'/([0-9a-f]+\.ufs)/', facts.get('sda_device', '') + '/')
++    darwin_entry = (user_entry + 1) if user_entry and user_entry == len(used) else None
++    if user_entry and darwin_entry is None:
++        problems.append('userdata is not the last used entry: darwin\'s entry number is not simply the next one')
++    if esize != 128:
++        problems.append('entries of %d bytes (carve.py checks for 128)' % esize)
++    out.append('')
++    out.append('for tools/husky_install.py (replace the None values):')
++    out.append('BS = %d' % bs)
++    out.append('LUN0_BLOCKS = %d' % lun_blocks)
++    out.append('GPT_ENTRIES = %d' % count)
++    out.append('GPT_ENTRIES_LBA = %d' % entries_lba)
++    out.append('GPT_FIRST_USABLE = %d' % first_usable)
++    out.append('GPT_LAST_USABLE = %d' % last_usable)
++    out.append('USERDATA_ENTRY = %s' % user_entry)
++    out.append('USERDATA_FIRST = %s' % user_first)
++    out.append('DARWIN_ENTRY = %s' % darwin_entry)
++    if host:
++        out.append("UFS_HOST = '%s'" % host.group(1))
++    if os.path.isfile(install_path):
++        text = open(install_path, encoding='utf-8').read()
++        now = dict(re.findall(r'^([A-Z0-9_]+) = ([^\s#]+)', text, re.M))
++        if now.get('LUN0_BLOCKS', 'None') != 'None':
++            same = now.get('LUN0_BLOCKS') == str(lun_blocks) and now.get('USERDATA_FIRST') == str(user_first)
++            out.append('(husky_install.py already has values: %s)' % ('the same' if same else 'DIFFERENT ones: check'))
++    out.append('')
++    if problems:
++        out.append('VERDICT, storage: do NOT fill these in yet:')
++        out += ['  - ' + p for p in problems]
++    else:
++        out.append('VERDICT, storage: consistent (header, entries, sysfs); userdata the last partition, as carve.py expects')
++
++
++def main():
++    args = sys.argv[1:]
++    if not args or args[0].startswith('-'):
++        sys.exit(__doc__)
++    info = args[0]
++    dts = args[args.index('--dts') + 1] if '--dts' in args else DTS
++    install = args[args.index('--install') + 1] if '--install' in args else INSTALL
++    out = []
++    fdt = os.path.join(info, 'fdt.dtb')
++    if os.path.isfile(fdt) and os.path.getsize(fdt):
++        memory_report(fdt, dts, out)
++    else:
++        out.append('== Memory: no fdt.dtb in %s (pull-boot-info.sh)' % info)
++    storage_report(info, install, out)
++    print('\n'.join(out))
++
++
++if __name__ == '__main__':
++    main()
+-- 
+2.45.1.windows.1
+
+
+From 2291bd4dd810e88bdf0336d348774e7df7392193 Mon Sep 17 00:00:00 2001
+From: husky-port <husky-port@localhost>
+Date: Fri, 11 Dec 2026 20:02:59 -0500
+Subject: [PATCH 2/2] line ends: LF in every checkout (.gitattributes)
+
+On Windows with core.autocrlf=true the shell scripts came out with CRLF, and
+Git Bash, where pull-boot-info.sh runs (adb reaches the phone there), refuses
+them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .gitattributes | 6 ++++++
+ 1 file changed, 6 insertions(+)
+ create mode 100644 .gitattributes
+
+diff --git a/.gitattributes b/.gitattributes
+new file mode 100644
+index 0000000..94b39bd
+--- /dev/null
++++ b/.gitattributes
+@@ -0,0 +1,6 @@
++# Unix line ends in every checkout, Windows included: with core.autocrlf=true the scripts would get CRLF, which
++# bash refuses
++* text=auto eol=lf
++*.dtb binary
++*.bin binary
++*.png binary
+-- 
+2.45.1.windows.1
+

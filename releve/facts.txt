@@ -1,0 +1,195 @@
+== Memory (fdt.dtb)
+6 banks, 12.00 GiB in all:
+  0x080000000 .. 0x100000000    2048 MiB
+  0x880000000 .. 0x900000000    2048 MiB
+  0x900000000 .. 0x980000000    2048 MiB
+  0x980000000 .. 0xa00000000    2048 MiB
+  0xa00000000 .. 0xa80000000    2048 MiB
+  0xa80000000 .. 0xb00000000    2048 MiB
+zuma-husky.dts already has these banks.
+U-Boot runs in the largest bank, the highest of equals (zuma.patch): 0xa80000000, 2048 MiB
+
+== /reserved-memory (fdt.dtb): 37 placed regions, 14 that Linux places itself
+outside the memory banks, not copied (not RAM): xhci_dma_buffer@17bb5000, xhci_dma@17bc0000, cp_aoc_rmem@197fd000
+the same as in zuma-husky.dts: 33 (ect_binary@90000000, gsa@90200000, gsa@905ff000, gxp_scratchpad@91300000, iif_wait_table@91360000, iif_signal_table@91380000, gxp_secure_data@91400000, gxp_fw@91d00000, gxp_mcu_fw@92000000, tpu_fw@93000000, aoc@94000000, xhci_dma_dram@97000000, sec_dram@b6200000, seclog_mem@c3000000, header@d8100000, log_kevents@d8110000, log_s2d@d8810000, log_array_reset@da010000, log_array_panic@daa10000, log_slcdump@db410000, log_preslcdump@dc510000, log_bcm@dd610000, log_itmon@dda10000, log_s2d_extract@dda20000, sec_pt@e0000000, cp_rmem_1@e8000000, cp_rmem@ea400000, cp_msi_rmem@f6200000, abl@f8800000, dss_log_reserved@fd3f0000, debug_kinfo_reserved@fd3fe000, ramoops_mem@fd3ff000, bldr_log_reserved@fd800000)
+placed elsewhere or sized otherwise on this phone (change them in zuma-husky.dts):
+  pkvm_guest_firmware      0x0b5000000 +0xb0000 here; zuma-husky.dts: 0x08b000000 +0xc0000
+the whole "from the Android device tree" part of zuma-husky.dts, for this phone:
+		ect_binary@90000000 {
+			reg = <0x0 0x90000000 0x0 0x00060000>;
+			no-map;
+		};
+		gsa@90200000 {
+			reg = <0x0 0x90200000 0x0 0x003ff000>;
+			no-map;
+		};
+		gsa@905ff000 {
+			reg = <0x0 0x905ff000 0x0 0x00001000>;
+			no-map;
+		};
+		gxp_scratchpad@91300000 {
+			reg = <0x0 0x91300000 0x0 0x00060000>;
+			no-map;
+		};
+		iif_wait_table@91360000 {
+			reg = <0x0 0x91360000 0x0 0x00020000>;
+			no-map;
+		};
+		iif_signal_table@91380000 {
+			reg = <0x0 0x91380000 0x0 0x00020000>;
+			no-map;
+		};
+		gxp_secure_data@91400000 {
+			reg = <0x0 0x91400000 0x0 0x00900000>;
+			no-map;
+		};
+		gxp_fw@91d00000 {
+			reg = <0x0 0x91d00000 0x0 0x00300000>;
+			no-map;
+		};
+		gxp_mcu_fw@92000000 {
+			reg = <0x0 0x92000000 0x0 0x00400000>;
+			no-map;
+		};
+		tpu_fw@93000000 {
+			reg = <0x0 0x93000000 0x0 0x01000000>;
+			no-map;
+		};
+		aoc@94000000 {
+			reg = <0x0 0x94000000 0x0 0x03000000>;
+			no-map;
+		};
+		xhci_dma_dram@97000000 {
+			reg = <0x0 0x97000000 0x0 0x00400000>;
+			no-map;
+		};
+		pkvm_guest_firmware@b5000000 {
+			reg = <0x0 0xb5000000 0x0 0x000b0000>;
+			no-map;
+		};
+		sec_dram@b6200000 {
+			reg = <0x0 0xb6200000 0x0 0x09e00000>;
+			no-map;
+		};
+		seclog_mem@c3000000 {
+			reg = <0x0 0xc3000000 0x0 0x00090000>;
+			no-map;
+		};
+		header@d8100000 {
+			reg = <0x0 0xd8100000 0x0 0x00010000>;
+			no-map;
+		};
+		log_kevents@d8110000 {
+			reg = <0x0 0xd8110000 0x0 0x00700000>;
+			no-map;
+		};
+		log_s2d@d8810000 {
+			reg = <0x0 0xd8810000 0x0 0x01800000>;
+			no-map;
+		};
+		log_array_reset@da010000 {
+			reg = <0x0 0xda010000 0x0 0x00a00000>;
+			no-map;
+		};
+		log_array_panic@daa10000 {
+			reg = <0x0 0xdaa10000 0x0 0x00a00000>;
+			no-map;
+		};
+		log_slcdump@db410000 {
+			reg = <0x0 0xdb410000 0x0 0x01100000>;
+			no-map;
+		};
+		log_preslcdump@dc510000 {
+			reg = <0x0 0xdc510000 0x0 0x01100000>;
+			no-map;
+		};
+		log_bcm@dd610000 {
+			reg = <0x0 0xdd610000 0x0 0x00400000>;
+			no-map;
+		};
+		log_itmon@dda10000 {
+			reg = <0x0 0xdda10000 0x0 0x00010000>;
+			no-map;
+		};
+		log_s2d_extract@dda20000 {
+			reg = <0x0 0xdda20000 0x0 0x00600000>;
+			no-map;
+		};
+		sec_pt@e0000000 {
+			reg = <0x0 0xe0000000 0x0 0x03800000>;
+			no-map;
+		};
+		cp_rmem_1@e8000000 {
+			reg = <0x0 0xe8000000 0x0 0x02000000>;
+			no-map;
+		};
+		cp_rmem@ea400000 {
+			reg = <0x0 0xea400000 0x0 0x00c00000>;
+			no-map;
+		};
+		cp_msi_rmem@f6200000 {
+			reg = <0x0 0xf6200000 0x0 0x00001000>;
+			no-map;
+		};
+		abl@f8800000 {
+			reg = <0x0 0xf8800000 0x0 0x01000000>;
+			no-map;
+		};
+		dss_log_reserved@fd3f0000 {
+			reg = <0x0 0xfd3f0000 0x0 0x0000e000>;
+			no-map;
+		};
+		debug_kinfo_reserved@fd3fe000 {
+			reg = <0x0 0xfd3fe000 0x0 0x00001000>;
+			no-map;
+		};
+		ramoops_mem@fd3ff000 {
+			reg = <0x0 0xfd3ff000 0x0 0x00400000>;
+			no-map;
+		};
+		bldr_log_reserved@fd800000 {
+			reg = <0x0 0xfd800000 0x0 0x00100000>;
+			no-map;
+		};
+placed by Linux (by size, within alloc-ranges): not a concern for U-Boot, listed for the record:
+  vstream                  0x4800000  in 0x980000000+0x80000000, 0x900000000+0x80000000, 0x880000000+0x80000000, 0x80000000+0x80000000
+  vframe                   0x20000000  in 0x980000000+0x80000000, 0x900000000+0x80000000, 0x880000000+0x80000000, 0x80000000+0x80000000
+  vscaler                  0x3400000  in 0x980000000+0x80000000, 0x900000000+0x80000000, 0x880000000+0x80000000, 0x80000000+0x80000000
+  tui                      0x1800000  in 0x80000000+0x80000000
+  gcma_camera              0x6400000  in 0x980000000+0x80000000, 0x900000000+0x80000000, 0x880000000+0x80000000, 0x80000000+0x80000000
+  faceauth_dsp             0x2000000  in 0x980000000+0x80000000, 0x900000000+0x80000000, 0x880000000+0x80000000, 0x80000000+0x80000000
+  faceauth_tpu             0xc00000  in 0x980000000+0x80000000, 0x900000000+0x80000000, 0x880000000+0x80000000, 0x80000000+0x80000000
+  famodel                  0x4b00000  in 0x980000000+0x80000000, 0x900000000+0x80000000, 0x880000000+0x80000000, 0x80000000+0x80000000
+  faimg                    0x3c00000  in 0x980000000+0x80000000, 0x900000000+0x80000000, 0x880000000+0x80000000, 0x80000000+0x80000000
+  farawimg                 0xac00000  in 0x980000000+0x80000000, 0x900000000+0x80000000, 0x880000000+0x80000000, 0x80000000+0x80000000
+  faeval                   0x6400000  in 0x980000000+0x80000000, 0x900000000+0x80000000, 0x880000000+0x80000000, 0x80000000+0x80000000
+  faprev                   0x1800000  in 0x980000000+0x80000000, 0x900000000+0x80000000, 0x880000000+0x80000000, 0x80000000+0x80000000
+  mfc_fw                   0x210000  in 0x80000000+0x80000000
+  dpado-rmem               0x200000  in 0x80000000+0x80000000
+
+== HakiOS's own regions
+  hakios-payload  0x0f0000000 +0x4000000: free on this phone
+  hakios-display  0x0eb000000 +0x2e08000: free on this phone
+  splash          0x0fac00000 +0xf57000: free on this phone
+
+VERDICT, memory: zuma-husky.dts does NOT match yet: make the changes above first
+
+== Storage (storage.txt, gpt-sda-head.bin)
+LUN 0: 31196160 blocks of 4096 (119.0 GiB); GPT revision 0x10000, 34 entries of 128 bytes at LBA 2 (34 used), usable 6..31196154
+userdata: entry 34 (sda34), blocks 2449894..31196154 (109.7 GiB)
+the UFS controller: /sys/devices/platform/13200000.ufs/host0/target0:0:0/0:0:0:0
+
+for tools/husky_install.py (replace the None values):
+BS = 4096
+LUN0_BLOCKS = 31196160
+GPT_ENTRIES = 34
+GPT_ENTRIES_LBA = 2
+GPT_FIRST_USABLE = 6
+GPT_LAST_USABLE = 31196154
+USERDATA_ENTRY = 34
+USERDATA_FIRST = 2449894
+DARWIN_ENTRY = 35
+UFS_HOST = '13200000.ufs'
+(husky_install.py already has values: the same)
+
+VERDICT, storage: consistent (header, entries, sysfs); userdata the last partition, as carve.py expects
