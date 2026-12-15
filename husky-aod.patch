@@ -1,0 +1,451 @@
+diff -ruN a/userland/build.sh b/userland/build.sh
+--- a/userland/build.sh	2026-12-15 17:16:16.339802600 -0500
++++ b/userland/build.sh	2026-12-15 17:16:16.430477800 -0500
+@@ -254,6 +254,9 @@
+ 		$DYN -o obj/cache_send src/cache_send.c
+ 		$DYN -framework CoreFoundation -framework AudioToolbox -framework AVFoundation -lobjc -o obj/sound_test src/sound_test.c
+ 		$DYN -framework CoreFoundation -lMobileGestalt -o obj/mg_test src/mg_test.c
++		# (an answer put into MobileGestalt's cache, for a test: src/mg_set.c)
++		$DYN -framework CoreFoundation -o obj/mg_set src/mg_set.c
++		$DYN -framework CoreFoundation -o obj/prefs_set src/prefs_set.c
+ 		$DYN -framework CoreFoundation -framework AVFoundation -lobjc -o obj/torch_test src/torch_test.c
+ 		$DYN -O2 -o obj/camera_test src/camera_test.c src/camera_isp.c
+ 		$DYN -fobjc-arc -framework Foundation -framework AVFoundation -o obj/camera_avtest src/camera_avtest.m
+@@ -477,6 +480,8 @@
+ 		fi
+ 	fi
+ 	cp obj/hello_dyn obj/svc_test obj/surf_test obj/rwtouch obj/mg_test root/bin/
++	[ -f obj/mg_set ] && cp obj/mg_set root/bin/
++[ -f obj/prefs_set ] && cp obj/prefs_set root/bin/
+ 	[ -f obj/cpu_test ] && cp obj/cpu_test root/bin/        # (a prebuilt/ from before this program has none)
+ 	[ -f obj/cputop ] && cp obj/cputop root/bin/
+ 	[ -f obj/thermal_state ] && cp obj/thermal_state root/bin/
+@@ -519,6 +524,8 @@
+ 	[ -f obj/libhakios.bt.dylib ] && cp obj/libhakios.bt.dylib root/lib/
+ 	rm -f root/lib/libhakios.log.dylib
+ 	[ -n "$INJECT_LOG" ] && [ -f obj/libhakios.log.dylib ] && cp obj/libhakios.log.dylib root/lib/
++	# (LOG_FROM="CoreBrightness ...": only those libraries' lines, and the program's own)
++	[ -n "$INJECT_LOG" ] && [ -n "$LOG_FROM" ] && echo "$LOG_FROM" > root/etc/hakios.logfrom
+ 	[ -f obj/libhakios.app.dylib ] && cp obj/libhakios.app.dylib root/lib/
+ 	[ -f obj/libhakios.kb.dylib ] && cp obj/libhakios.kb.dylib root/lib/
+ 	[ -f obj/libhakios.lockdown.dylib ] && cp obj/libhakios.lockdown.dylib root/lib/
+diff -ruN a/userland/rc.jobs.aod3 b/userland/rc.jobs.aod3
+--- a/userland/rc.jobs.aod3	1969-12-31 19:00:00.000000000 -0500
++++ b/userland/rc.jobs.aod3	2026-12-15 17:16:16.439111000 -0500
+@@ -0,0 +1,23 @@
++# Commands run by the launchd job com.hakios.demo (see com.hakios.demo.plist).
++/redwood/bin/hello_dyn started by launchd
++/redwood/bin/svc_test
++/redwood/bin/surf_test
++/bin/ps -A
++/redwood/bin/mg_test
++# the processors: how many, and -- once the system has settled -- whether they work at the same time
++/redwood/bin/cpu_test
++/redwood/bin/cpu_test 240 &
++/redwood/bin/healthcheck
++# the package manager's prefix (/var/jb, from jb.tar on the data volume: tools/afc-push-jb.py --tar), when there is one: its
++# applications -- Sileo, and what it installed -- registered with LaunchServices, and dpkg's "firmware" set (prep.sh, tools/mk-jb.sh)
++/var/jb/bin/sh /var/jb/prep.sh
++# (12-15, images 70 and 72) the always-on display, a test (aod=1): MobileGestalt's cache told DeviceSupportsAlwaysOnTime (j8/Omm6s1lsmTDFsXjsBfA),
++# read at the next boot (a second boot of the same image), then: unlocked, locked for a minute, unlocked, Settings
++/redwood/bin/mg_set j8/Omm6s1lsmTDFsXjsBfA
++# (image 72) BacklightServices' fallback when the flipbook cannot be rendered, and the backlight says supports-aurora (aod=1)
++/redwood/bin/prefs_set com.apple.BacklightServices usePseudoFlipbook=true transparentFlipbook=true
++/redwood/bin/rwtouch wait 3
++/redwood/bin/mg_test DeviceSupportsAlwaysOnTime j8/Omm6s1lsmTDFsXjsBfA
++/redwood/bin/rwtouch wait 2 notify com.hakios.unlock wait 2 swipe 0.5 0.985 0.5 0.3 200 wait 15 button lock wait 70 button lock wait 3 notify com.hakios.unlock wait 2 swipe 0.5 0.985 0.5 0.3 200 wait 5
++/redwood/bin/lsreg -o com.apple.Preferences
++/redwood/bin/rwtouch wait 60
+diff -ruN a/userland/rc.jobs.aodon b/userland/rc.jobs.aodon
+--- a/userland/rc.jobs.aodon	1969-12-31 19:00:00.000000000 -0500
++++ b/userland/rc.jobs.aodon	2026-12-15 17:16:16.434031400 -0500
+@@ -0,0 +1,19 @@
++# Commands run by the launchd job com.hakios.demo (see com.hakios.demo.plist).
++/redwood/bin/hello_dyn started by launchd
++/redwood/bin/svc_test
++/redwood/bin/surf_test
++/bin/ps -A
++/redwood/bin/mg_test
++# the processors: how many, and -- once the system has settled -- whether they work at the same time
++/redwood/bin/cpu_test
++/redwood/bin/cpu_test 240 &
++/redwood/bin/healthcheck
++# the package manager's prefix (/var/jb, from jb.tar on the data volume: tools/afc-push-jb.py --tar), when there is one: its
++# applications -- Sileo, and what it installed -- registered with LaunchServices, and dpkg's "firmware" set (prep.sh, tools/mk-jb.sh)
++/var/jb/bin/sh /var/jb/prep.sh
++# (12-15) the always-on display (aod=1): MobileGestalt says DeviceSupportsAlwaysOnTime (Settings offers it, BacklightServices
++# uses it) and BacklightServices shows the lock screen live -- usePseudoFlipbook, transparentFlipbook: there is no
++# display coprocessor to show prepared frames. Both kept until a boot without aod=1 (init removes them). The panel is
++# dimmed meanwhile by the kernel (hakios-aod, from CoreBrightness's AOTState: inject.c, MiniIOMobileFramebuffer).
++/redwood/bin/mg_set j8/Omm6s1lsmTDFsXjsBfA
++/redwood/bin/prefs_set com.apple.BacklightServices usePseudoFlipbook=true transparentFlipbook=true
+diff -ruN a/userland/src/init.c b/userland/src/init.c
+--- a/userland/src/init.c	2026-12-15 17:16:16.313423600 -0500
++++ b/userland/src/init.c	2026-12-15 17:16:16.402657500 -0500
+@@ -1154,7 +1154,15 @@
+ 	int has_torch = torch != NULL && torch[0] >= '1' && torch[0] <= '9';
+ 	int has_camera = (cam != NULL && strcmp(cam, "5") == 0) || (camera != NULL && (strcmp(camera, "13") == 0 || strcmp(camera, "14") == 0 || strcmp(camera, "15") == 0 || strcmp(camera, "16") == 0 ||
+ 	    strcmp(camera, "22") == 0 || strcmp(camera, "23") == 0));      /* (the Pixel 8 Pro's: 12-13, Camera.app hidden without it) */
+-	const char *now = has_torch ? (has_camera ? "torch camera\n" : "torch\n") : (has_camera ? "- camera\n" : "-\n");
++	/* (aod=1: a test of the always-on display, mg_set putting DeviceSupportsAlwaysOnTime into the cache -- noted too, so that
++	 * a boot without it starts from a clean cache; 12-15) */
++	const char *aod = boot_arg("aod");
++	int has_aod = aod != NULL && aod[0] == '1';
++	static const char *const notes[2][4] = {
++		{ "-\n", "- camera\n", "torch\n", "torch camera\n" },
++		{ "- aod\n", "- camera aod\n", "torch aod\n", "torch camera aod\n" },
++	};
++	const char *now = notes[has_aod][(has_torch ? 2 : 0) + (has_camera ? 1 : 0)];
+ 	char was[24] = "";
+ 	int fd = open(note, O_RDONLY, 0);
+ 
+@@ -1168,6 +1176,10 @@
+ 	}
+ 	printf("  MobileGestalt's cache: the device tree's flash and cameras %s -> %s: %s\n", was[0] ? was : "(not noted)\n", now,
+ 	    unlink(cache) == 0 ? "the cache removed" : strerror(errno));
++	/* and the always-on test's own preferences (userland/src/prefs_set.c: BacklightServices' usePseudoFlipbook) */
++	if (unlink("/private/var/mobile/Library/Preferences/com.apple.BacklightServices.plist") == 0) {
++		printf("  BacklightServices' preferences removed\n");
++	}
+ 	fd = open(note, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+ 	if (fd >= 0) {
+ 		(void)write(fd, now, strlen(now));
+diff -ruN a/userland/src/inject.c b/userland/src/inject.c
+--- a/userland/src/inject.c	2026-12-15 17:16:16.286257800 -0500
++++ b/userland/src/inject.c	2026-12-15 17:16:16.391725400 -0500
+@@ -823,6 +823,41 @@
+ 	}
+ }
+ 
++/*
++ * The always-on display (aod=1): BacklightServices (in SpringBoard) tells CoreBrightness AOTState 1 when the lock
++ * screen goes always-on and 0 when it ends (CBAOTStateUpdate); handed to the kernel's backlight as hakios-aod, which
++ * holds the panel dim meanwhile (CoreBrightness's own dimming, Aurora, does not reach the panel here).
++ */
++static void
++cb_aod(id key, id value)
++{
++	CFTypeRef state;
++	int on = 0;
++
++	if (key == NULL || value == NULL || CFGetTypeID((CFTypeRef)key) != CFStringGetTypeID() ||
++	    !(CFEqual((CFTypeRef)key, CFSTR("CBAOTStateUpdate")) || CFEqual((CFTypeRef)key, CFSTR("CBAODStateUpdate"))) ||
++	    CFGetTypeID((CFTypeRef)value) != CFDictionaryGetTypeID() ||
++	    (state = CFDictionaryGetValue((CFDictionaryRef)value, CFSTR("AOTState"))) == NULL) {
++		return;
++	}
++	if (CFGetTypeID(state) == CFBooleanGetTypeID()) {
++		on = CFBooleanGetValue((CFBooleanRef)state);
++	} else if (CFGetTypeID(state) != CFNumberGetTypeID() || !CFNumberGetValue((CFNumberRef)state, kCFNumberIntType, &on)) {
++		return;
++	}
++	if (cb_backlight == MACH_PORT_NULL) {
++		cb_backlight = IOServiceGetMatchingService(0, IOServiceMatching("AppleARMBacklight"));
++	}
++	CFNumberRef number = CFNumberCreate(NULL, kCFNumberIntType, &on);
++	kern_return_t kr = cb_backlight != MACH_PORT_NULL && number != NULL ?
++	    registry_set_property(cb_backlight, CFSTR("hakios-aod"), number) : KERN_FAILURE;
++
++	if (number) {
++		CFRelease(number);
++	}
++	say("hakios: always-on display: AOTState %d to the backlight%s\n", on, kr == KERN_SUCCESS ? "" : " (REFUSED)");
++}
++
+ static void cb_brightness_again(void);
+ static id cb_last_brightness;
+ static uint64_t cb_again_at[5];         /* the last replays' times (mach_absolute_time) */
+@@ -916,6 +951,7 @@
+ cb_container_watch(id self, SEL selector, id value, id key)
+ {
+ 	if (cb_watching) cb_say_set("container", key, value);
++	cb_aod(key, value);
+ 	if (key != NULL && value != NULL && CFGetTypeID((CFTypeRef)key) == CFStringGetTypeID() &&
+ 	    CFEqual((CFTypeRef)key, CFSTR("DisplayBrightness")) && CFGetTypeID((CFTypeRef)value) == CFDictionaryGetTypeID()) {
+ 		id old = cb_last_brightness;
+@@ -1003,6 +1039,7 @@
+ 	BOOL result;
+ 
+ 	if (cb_watching) cb_say_set("display module", key, value);
++	cb_aod(key, value);
+ 	result = ((BOOL (*)(id, SEL, id, id))cb_module_original)(self, selector, value, key);
+ 	/* backboardd FREEZES the brightness while it starts (FreezeBrightness, BKSystemApplicationBacklightLockReason): a
+ 	 * value set again then is let pass, and at the thaw CoreBrightness applies what it had frozen -- 0, 1 nit (bright15).
+diff -ruN a/userland/src/inject_log.c b/userland/src/inject_log.c
+--- a/userland/src/inject_log.c	2026-12-15 17:16:16.295658900 -0500
++++ b/userland/src/inject_log.c	2026-12-15 17:16:16.396751000 -0500
+@@ -25,6 +25,28 @@
+ 	static const void *yes[24], *no[96];
+ 	static int n_yes, n_no;
+ 	const char *words = getenv("HAKIOS_LOG_FROM");
++	static char from_file[256];
++	static bool file_read;
++
++	/* (or the words of /redwood/etc/hakios.logfrom, LOG_FROM of userland/build.sh, for a job whose environment is launchd's) */
++	if (words == NULL) {
++		if (!file_read) {
++			int fd = open("/redwood/etc/hakios.logfrom", O_RDONLY);
++			file_read = true;
++			if (fd >= 0) {
++				ssize_t n = read(fd, from_file, sizeof(from_file) - 1);
++				close(fd);
++				from_file[n > 0 ? n : 0] = 0;
++				char *nl = strchr(from_file, '\n');
++				if (nl != NULL) {
++					*nl = 0;
++				}
++			}
++		}
++		if (from_file[0] != 0) {
++			words = from_file;
++		}
++	}
+ 	Dl_info where = { 0 };
+ 	bool want = true;
+ 
+diff -ruN a/userland/src/mg_set.c b/userland/src/mg_set.c
+--- a/userland/src/mg_set.c	1969-12-31 19:00:00.000000000 -0500
++++ b/userland/src/mg_set.c	2026-12-15 17:16:16.407435600 -0500
+@@ -0,0 +1,106 @@
++/*
++ * mg_set: an answer put into MobileGestalt's cache (its CacheExtra, the obfuscated key -> value), for a test of what
++ * Darwin does when the device says it has a capability -- the 8 Pro's always-on display: DeviceSupportsAlwaysOnTime,
++ * j8/Omm6s1lsmTDFsXjsBfA (base64 of MD5("MGCopyAnswer" + name), 22 characters).
++ *   usage: mg_set [-k PROCESS]... KEY[=0|1]...     true unless =0; -k: that process killed after (launchd restarts it,
++ *                                                  and it reads the cache again)
++ * The cache goes when the device tree's cameras/flash or aod= change (init: forget_gestalt_if_changed), and with it
++ * what was put here.
++ */
++#include <CoreFoundation/CoreFoundation.h>
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/sysctl.h>
++#include <unistd.h>
++
++static const char cache[] = "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache"
++    "/Library/Caches/com.apple.MobileGestalt.plist";
++
++static int
++kill_named(const char *name)
++{
++	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0 }, killed = 0;
++	size_t size = 0;
++	struct kinfo_proc *procs;
++
++	if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0 || (procs = malloc(size + 16 * sizeof(*procs))) == NULL) {
++		return 0;
++	}
++	size += 16 * sizeof(*procs);
++	if (sysctl(mib, 3, procs, &size, NULL, 0) == 0) {
++		for (size_t i = 0; i < size / sizeof(*procs); i++) {
++			if (strncmp(procs[i].kp_proc.p_comm, name, MAXCOMLEN) == 0 && kill(procs[i].kp_proc.p_pid, SIGKILL) == 0) {
++				killed++;
++			}
++		}
++	}
++	free(procs);
++	return killed;
++}
++
++int
++main(int argc, char **argv)
++{
++	CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)cache, sizeof(cache) - 1, false);
++	CFReadStreamRef in = CFReadStreamCreateWithFile(NULL, url);
++	CFPropertyListRef plist = NULL;
++	CFMutableDictionaryRef root, extra;
++	const char *kill_list[8];
++	int nkill = 0, changed = 0;
++
++	if (in != NULL && CFReadStreamOpen(in)) {
++		plist = CFPropertyListCreateWithStream(NULL, in, 0, kCFPropertyListMutableContainersAndLeaves, NULL, NULL);
++		CFReadStreamClose(in);
++	}
++	if (plist == NULL || CFGetTypeID(plist) != CFDictionaryGetTypeID()) {
++		printf("mg_set: no cache to change (%s): MobileGestalt has not written one yet\n", cache);
++		return 1;
++	}
++	root = (CFMutableDictionaryRef)plist;
++	extra = (CFMutableDictionaryRef)CFDictionaryGetValue(root, CFSTR("CacheExtra"));
++	if (extra == NULL || CFGetTypeID(extra) != CFDictionaryGetTypeID()) {
++		extra = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
++		CFDictionarySetValue(root, CFSTR("CacheExtra"), extra);
++		CFRelease(extra);
++	}
++	printf("mg_set: the cache has %ld keys, CacheExtra %ld\n", (long)CFDictionaryGetCount(root), (long)CFDictionaryGetCount(extra));
++	for (int i = 1; i < argc; i++) {
++		char name[64];
++		const char *eq;
++		CFStringRef key;
++		CFTypeRef was;
++
++		if (strcmp(argv[i], "-k") == 0 && i + 1 < argc) {
++			if (nkill < 8) {
++				kill_list[nkill++] = argv[i + 1];
++			}
++			i++;
++			continue;
++		}
++		eq = strchr(argv[i], '=');
++		snprintf(name, sizeof(name), "%.*s", eq ? (int)(eq - argv[i]) : (int)strlen(argv[i]), argv[i]);
++		key = CFStringCreateWithCString(NULL, name, kCFStringEncodingUTF8);
++		was = CFDictionaryGetValue(extra, key);
++		CFDictionarySetValue(extra, key, eq && eq[1] == '0' ? kCFBooleanFalse : kCFBooleanTrue);
++		printf("mg_set: %s: %s -> %s\n", name, was == NULL ? "(none)" : was == kCFBooleanTrue ? "true" : was == kCFBooleanFalse ?
++		    "false" : "(other)", eq && eq[1] == '0' ? "false" : "true");
++		CFRelease(key);
++		changed++;
++	}
++	if (changed) {
++		CFWriteStreamRef out = CFWriteStreamCreateWithFile(NULL, url);
++		CFIndex n = 0;
++
++		if (out != NULL && CFWriteStreamOpen(out)) {
++			n = CFPropertyListWrite(root, out, kCFPropertyListBinaryFormat_v1_0, 0, NULL);
++			CFWriteStreamClose(out);
++		}
++		printf("mg_set: the cache written: %ld bytes\n", (long)n);
++	}
++	for (int k = 0; k < nkill; k++) {
++		printf("mg_set: %s: %d killed\n", kill_list[k], kill_named(kill_list[k]));
++	}
++	return 0;
++}
+diff -ruN a/userland/src/prefs_set.c b/userland/src/prefs_set.c
+--- a/userland/src/prefs_set.c	1969-12-31 19:00:00.000000000 -0500
++++ b/userland/src/prefs_set.c	2026-12-15 17:16:16.418300800 -0500
+@@ -0,0 +1,67 @@
++/*
++ * prefs_set: a preference of the mobile user set through cfprefsd (CFPreferences), for a test of the always-on display:
++ * com.apple.BacklightServices usePseudoFlipbook (what BacklightServices' own message says to set when the flipbook
++ * cannot be rendered).
++ *   usage: prefs_set DOMAIN KEY=VALUE...     VALUE: true, false, a whole number, - (the key removed) or a string
++ * The always-on test's preferences go when aod= changes (init: forget_gestalt_if_changed removes the domain's file).
++ */
++#include <CoreFoundation/CoreFoundation.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static CFStringRef
++cfstr(const char *s)
++{
++	return CFStringCreateWithCString(NULL, s, kCFStringEncodingUTF8);
++}
++
++int
++main(int argc, char **argv)
++{
++	if (argc < 3) {
++		printf("usage: prefs_set DOMAIN KEY=VALUE...\n");
++		return 2;
++	}
++	CFStringRef domain = cfstr(argv[1]), user = CFSTR("mobile");
++	for (int i = 2; i < argc; i++) {
++		char key[256], *eq = strchr(argv[i], '='), *end;
++		if (eq == NULL || (size_t)(eq - argv[i]) >= sizeof(key)) {
++			printf("prefs_set: %s: KEY=VALUE\n", argv[i]);
++			continue;
++		}
++		memcpy(key, argv[i], eq - argv[i]);
++		key[eq - argv[i]] = 0;
++		const char *v = eq + 1;
++		CFPropertyListRef value = NULL;
++		long n = strtol(v, &end, 0);
++		if (strcmp(v, "true") == 0) {
++			value = CFRetain(kCFBooleanTrue);
++		} else if (strcmp(v, "false") == 0) {
++			value = CFRetain(kCFBooleanFalse);
++		} else if (strcmp(v, "-") == 0) {
++			value = NULL;
++		} else if (*v != 0 && *end == 0) {
++			value = CFNumberCreate(NULL, kCFNumberLongType, &n);
++		} else {
++			value = cfstr(v);
++		}
++		CFStringRef k = cfstr(key);
++		CFPreferencesSetValue(k, value, domain, user, kCFPreferencesAnyHost);
++		Boolean ok = CFPreferencesSynchronize(domain, user, kCFPreferencesAnyHost);
++		CFPropertyListRef back = CFPreferencesCopyValue(k, domain, user, kCFPreferencesAnyHost);
++		char text[128] = "(none)";
++		if (back != NULL) {
++			CFStringRef d = CFCopyDescription(back);
++			CFStringGetCString(d, text, sizeof(text), kCFStringEncodingUTF8);
++			CFRelease(d);
++			CFRelease(back);
++		}
++		printf("prefs_set: %s %s = %s (synchronized: %s)\n", argv[1], key, text, ok ? "yes" : "no");
++		CFRelease(k);
++		if (value != NULL) {
++			CFRelease(value);
++		}
++	}
++	return 0;
++}
+diff -ruN a/xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp b/xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+--- a/xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp	2026-12-15 17:16:16.275224300 -0500
++++ b/xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp	2026-12-15 17:16:16.371970700 -0500
+@@ -727,6 +727,12 @@
+ /* fb_swapbright=0: the swaps' brightness said but not given to the panel (its unit unproven yet: nits, as the rest) */
+ static TUNABLE(uint32_t, gSwapBrightnessUse, "fb_swapbright", 1);
+ static TUNABLE(uint32_t, gPhysicalNits, "fb_physnits", 0);
++/* The always-on display (aod=1): while iOS shows it -- hakios-aod 1 on the backlight, CoreBrightness's AOTState from
++ * backboardd (userland/src/inject.c, cb_aod) -- the panel is held at aod_nits (whole nits, default 8), and the nits
++ * asked meanwhile are kept for when it ends. */
++static TUNABLE(uint32_t, gAODNits, "aod_nits", 8);
++static bool gAOD;
++static uint32_t gNitsWanted;            /* the last bridged nits, 16.16 */
+ 
+ /*
+  * What CoreBrightness reads of a backlight (DisplayCreateWithID and the rest: its nits, its curve, the restrictions, AAB
+@@ -850,6 +856,21 @@
+ 		 * the framebuffer it finds besides, which it does not here) */
+ 		/* hakios-nits: the nits CoreBrightness hands CoreAnimation, from backboardd (userland/src/inject.c, cb_bridge) --
+ 		 * what the panel's level follows; the physical ones above only with fb_physnits=1 (they stay at a wake's 1 nit) */
++		if (key->isEqualTo("hakios-aod") && number != NULL) {
++			bool on = number->unsigned32BitValue() != 0;
++
++			IOLog("MiniIOMobileFramebuffer: always-on display %s: the panel at %u nits\n", on ? "on" : "off",
++			    on ? gAODNits : gNitsWanted >> 16);
++			if (on != gAOD && hakios_display_ops != NULL && hakios_display_ops->brightness != NULL) {
++				if (on) {
++					hakios_display_ops->brightness(gAODNits << 16);
++				} else if (gNitsWanted != 0) {
++					hakios_display_ops->brightness(gNitsWanted);
++				}
++			}
++			gAOD = on;
++			continue;
++		}
+ 		bool bridged = key->isEqualTo("hakios-nits");
+ 		if ((bridged || key->isEqualTo("brightness-nits") || key->isEqualTo("IOMFBBrightnessLevel")) && number != NULL) {
+ 			if (gBrightnessSaid < 40) {
+@@ -858,7 +879,10 @@
+ 				    number->unsigned32BitValue() >> 16, (number->unsigned32BitValue() & 0xffff) * 100 >> 16,
+ 				    bridged || gPhysicalNits ? "" : " (not used)");
+ 			}
+-			if ((bridged || gPhysicalNits) && hakios_display_ops != NULL && hakios_display_ops->brightness != NULL) {
++			if (bridged) {
++				gNitsWanted = number->unsigned32BitValue();
++			}
++			if ((bridged || gPhysicalNits) && !gAOD && hakios_display_ops != NULL && hakios_display_ops->brightness != NULL) {
+ 				hakios_display_ops->brightness(number->unsigned32BitValue());
+ 			}
+ 			continue;
+@@ -1200,6 +1224,14 @@
+ 		OSSafeReleaseNULL(max);
+ 		OSSafeReleaseNULL(value);
+ 		backlight->setProperty("new-backlight-architecture", kOSBooleanTrue);
++		/* aod=1: CoreBrightness's Aurora -- the always-on display's dimmed brightness -- is the panel's too (it asks the
++		 * backlight for "supports-aurora", a number in the device tree's way) */
++		uint32_t aod = 0;
++		if (PE_parse_boot_argn("aod", &aod, sizeof(aod)) && aod != 0) {
++			uint32_t yes = 1;
++			backlight->setProperty("supports-aurora", &yes, sizeof(yes));
++			IOLog("MiniIOMobileFramebuffer: aod: the backlight says supports-aurora\n");
++		}
+ 	}
+ 	/* for who draws with the GPU (userland/src/eagl.c): a frame need not be waited for before it is handed over */
+ 	setProperty("HakiosWaitsForGPU", kOSBooleanTrue);

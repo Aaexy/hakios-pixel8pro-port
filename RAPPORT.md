@@ -89,7 +89,7 @@
 > - **Sauvegarde** (`devices/husky/tools/backup.py`, lecture seule) : 32 partitions et les tables de partitions des 4 disques, soit 1 Go.
 >   - Chaque copie est vérifiée par trois SHA-256 : sur le téléphone avant la copie, sur le PC, puis sur le téléphone après.
 >   - Elle contient l'identité et la radio du téléphone (`persist`, `efs`, `efs_backup`, `modem_userdata`, `trusty_*`, `mfg_data`), qu'aucune image de Google ne contient.
->   - Elle existe en deux exemplaires, identiques : `~/husky-backup/20261212` dans WSL et `C:\Users\<utilisateur>\husky-backup-20261212`. **Privée** : elle contient l'identité du téléphone.
+>   - Elle existe en deux exemplaires, identiques : `~/husky-backup/20261212` dans WSL et `<utilisateur>\husky-backup-20261212`. **Privée** : elle contient l'identité du téléphone.
 > - **Nouvelle table calculée sur le PC** (`carve.py … 32`) : `darwin` occupe les LBA 22807040..31196154 (32 Gio, sda35), et `userdata` est réduite à 77,7 Gio.
 >   - Seules les entrées 34 et 35 changent ; les sommes de contrôle et les deux copies de la table sont bonnes.
 >   - Les fichiers `gpt-head.new`, `gpt-tail.new` et `darwin.json` sont dans `carve/`, à côté de la sauvegarde.
@@ -525,6 +525,37 @@
 >       - tracer sous Android une ouverture de la principale seule, sans le téléobjectif ;
 >       - un registre de démarrage propre à ce capteur, absent de la plage tracée.
 >   - **Incident** : une fois, le redémarrage iOS → Android demandé par usbmux n'a pas pris (image 66, caméra en veille). Un second essai a marché.
+>   - **Écran toujours allumé (étude, 15 décembre, rien de flashé)** :
+>     - Le système iOS 16.6.1 du 13 mini contient tout le code : BacklightServices, BacklightServicesHost, BacklightUIServices, `BLSAlwaysOnTimeline`, `isAlwaysOnEnabled…`, le réglage et l'action Raccourcis `is.workflow.actions.display.always-on.set`.
+>     - La clé MobileGestalt qui l'active est `DeviceSupportsAlwaysOnTime` (clé obfusquée `j8/Omm6s1lsmTDFsXjsBfA` = base64(MD5("MGCopyAnswer" + nom))[:22]). Elle est lue dans une douzaine de bibliothèques. `DeviceSupportsAlwaysOnDisplay` (`2OOJf1…`) n'existe pas encore en 16.6.1.
+>     - Dans libMobileGestalt, `MobileGestalt_get_deviceSupportsAlwaysOnTime` (0x19ddff3b0 dans le cache 20G81) appelle `MGGetBoolAnswer` avec la clé interne `dp7SlZZQotrh8McQoH1xFA`. La source matérielle de la réponse (propriété de l'arbre ou table par modèle) n'est pas encore trouvée.
+>     - Outil : `dsc_exports.py` (scratchpad) lit la table d'exports d'une bibliothèque du cache.
+>     - Côté écran, iOS parle à `MiniIOMobileFramebuffer` (`xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp`). Il gère déjà la luminosité et `RequestPowerChange` (sélecteur 12 : DCS 0x28/0x29) et consigne les sélecteurs inconnus (`fbtrace`). En mode toujours allumé, backboardd appellera d'autres sélecteurs, à découvrir par ce journal. La dalle du 8 Pro est LTPO et `akita_display` sait déjà changer de fréquence et de luminosité (DCS 0x51).
+>     - **Essai, images 70 et 71** (`aod=1`) :
+>       - Nouvel outil `userland/src/mg_set.c` (`/redwood/bin/mg_set CLÉ[=0|1]`). Il ajoute une réponse dans le `CacheExtra` du cache MobileGestalt. Le cache avait 4 clés, dont 51 dans `CacheExtra`.
+>       - `init.c` note `aod` avec les caméras, si bien qu'une image sans `aod=1` repart d'un cache propre.
+>       - Deux démarrages : le premier écrit la clé, le second démarre avec. `mg_test` répond alors `DeviceSupportsAlwaysOnTime = true`.
+>     - **Résultats** :
+>       - **Réglages › Luminosité et affichage propose « Always On Display : On »**, avec le texte d'Apple (capture : `reglages-always-on.png`, hors dépôt).
+>       - SpringBoard crée un flipbook CoreAnimation (`Maximum flipbook size 0 ignored. Using 64`), et backboardd écrit `AOTEnable = true` sur le framebuffer au démarrage.
+>       - **Au verrouillage, l'écran s'éteint quand même** : luminosité ramenée à 0, sélecteur 52 (valeur 0x1a2), sélecteur 81, puis sélecteur 12 (extinction). L'écran ne passe pas en mode toujours allumé, et les captures sont noires pendant les 70 s de verrouillage.
+>     - **Images 72 à 77 : l'écran toujours allumé fonctionne** :
+>       - **Ce qu'iOS attend.** Le mode est piloté par BacklightServicesHost, qui tourne dans SpringBoard (pas dans backboardd). Sur un vrai iPhone, CoreAnimation prépare les images de l'écran verrouillé à l'avance (le « flipbook »), et le coprocesseur d'affichage (DCP) les montre seul pendant que le processeur dort. Nous n'avons pas de DCP.
+>       - **Les réglages qui débloquent.** BacklightServices a deux réglages de débogage, dans `com.apple.BacklightServices` de l'utilisateur mobile :
+>         - `usePseudoFlipbook` : BacklightServices n'utilise pas le flipbook de CoreAnimation ;
+>         - `transparentFlipbook` : l'écran n'est pas « blanked », et l'écran verrouillé reste dessiné en direct.
+>         Avec les deux, iOS ne demande plus l'extinction (plus de sélecteur 12 au verrouillage). SpringBoard montre l'écran verrouillé sans barre d'état, et le redessine à chaque minute (captures : 5:00 puis 5:01).
+>       - **Outil.** `userland/src/prefs_set.c` (`prefs_set DOMAINE CLÉ=VALEUR...`) passe par cfprefsd.
+>       - **Image 72 seule** (`usePseudoFlipbook` sans `transparentFlipbook`) : l'écran restait allumé mais figé, l'horloge n'avançait pas.
+>       - **Journaux.** `inject_log.c` peut maintenant lire son filtre dans `/redwood/etc/hakios.logfrom` (`LOG_FROM` de `build.sh`). Avec `INJECT_LOG="backboardd SpringBoard" LOG_FROM="Backlight CoreBrightness"` on voit tout le parcours : `AlwaysOnLive`, puis `Flipbook`, `will use pseudo-flipbook`, et le minuteur de chaque minute.
+>       - **Luminosité.** CoreBrightness reçoit `CBAOTStateUpdate` (`AOTState` 1 au verrouillage, 0 au réveil), mais sa propre baisse (Aurora) n'atteint pas la dalle. La bibliothèque de backboardd (`inject.c`, `cb_aod`) passe donc `AOTState` au rétroéclairage du noyau (`hakios-aod`). `MiniIOMobileFramebuffer` tient alors la dalle à `aod_nits` (8 par défaut) et remet la luminosité demandée au réveil. Vérifié dans le journal du noyau : 8 nits au verrouillage, 172 au déverrouillage, et de nouveau 8 au verrouillage automatique.
+>       - Le rétroéclairage déclare aussi `supports-aurora` quand `aod=1` (image 72). Ce n'était pas suffisant seul.
+>       - **Image 77, d'usage** (`rc.jobs.aodon`, `aod=1`) : les jobs habituels, plus `mg_set` et `prefs_set` à chaque démarrage. Un démarrage sans `aod=1` efface le cache MobileGestalt et le fichier de réglages de BacklightServices (`init.c`), ce qui ramène l'extinction normale.
+>     - **Reste à faire** :
+>       - La dalle reste à sa fréquence normale (60/120 Hz) pendant le mode toujours allumé. Le mode basse fréquence (1 Hz) de la dalle Samsung demande ses commandes DCS, qu'on n'a pas encore.
+>       - Pas de capteur de proximité pour éteindre l'écran en poche.
+>       - Consommation de la batterie à mesurer.
+>   - **Incident à répétition** : le redémarrage iOS → Android lancé par usbmux ne prend parfois pas au premier essai (images 66 et 70). Les scripts de lancement le réessaient maintenant jusqu'à 3 fois.
 >   - **Image 69** (laissée sur le téléphone, `0c237610…`) : ultra grand-angle (`camera=22`), icône Appareil photo visible, aucune tâche automatique au démarrage.
 > - **Son** (`aoc`) : il a déjà été entendu le 23 novembre, en démarrage depuis la RAM (`devices/husky/STATUS.md`). Sous iOS installé (image 37), le noyau a cette fois montré :
 >   - les deux amplis CS35L41 répondent et sont configurés ;

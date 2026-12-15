@@ -18,6 +18,7 @@ Ce dépôt part du projet [HakiOS](https://github.com/Martinvlba/hakios-xnu-kern
 | Batterie, son | ✅ |
 | Lampe torche | ✅ |
 | App Appareil photo (icône, aperçu, déclencheur à 1×) | ✅ |
+| Écran toujours allumé (horloge à chaque minute, dalle à 8 nits) | ✅ |
 | Caméra ultra grand-angle : aperçu, mise au point, couleurs, photos à 1× | ✅ |
 | Caméra principale | 🚧 le capteur répond et prend toute sa configuration, mais ne démarre pas son flux (images 53 à 68) |
 | Selfie, téléobjectif | ⏳ traces Android relevées, pas commencés |
