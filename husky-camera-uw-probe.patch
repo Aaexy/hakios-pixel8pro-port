@@ -43,7 +43,42 @@
  	printf("akita camera: ldo%u: status %#x after 5 ms (no VOUT_OK, or the current limit): off again\n", n, ls);
  	slg_read(SLG_MATRIX_CONF_A, &en, 1);
  	slg_write(SLG_MATRIX_CONF_A, en & (uint8_t)~(1u << (n - 1)));
-@@ -529,10 +543,13 @@
+@@ -466,14 +480,31 @@
+ 			wr(cmu_top + CMU_TOP_CIS_DIV(n), d & 0x1f);
+ 		}
+ 		wr(cmu_top + CMU_TOP_CIS_GATE(n), CMU_GATE_ON);
++		{
++			/* GATE_DFTMUX_CMU_CIS_CLKn (CMU_TOP 0x3004 + 4n): Android's clk_enable of it writes 2 there, right after
++			 * CIS_CLKn's own (the 8 Pro main trace: 0x3010 for CIS_CLK3, 0x300c, 0x3004) -- never written here before
++			 * image 66 */
++			uint32_t was = rd(cmu_top + 0x3004 + 4 * n);
++
++			wr(cmu_top + 0x3004 + 4 * n, 2);
++			printf("akita camera: CIS_CLK%u's DFTMUX gate (%#x) %#x -> %#x\n", n, 0x3004 + 4 * n, was, rd(cmu_top + 0x3004 + 4 * n));
++		}
+ 		wr(p, (rd(p) & ~(0xfu << (4 * pin))) | (2u << (4 * pin)));
+-		wr(p + 0xc, (rd(p + 0xc) & ~(0xfu << (4 * pin))) | (1u << (4 * pin)));        /* drive strength 1 (the tree's) */
++		{
++			/* drive strength 1 (the 8/8a tree's); camera_mclkdrv=N for another -- the 8 Pro's main (sensor-mclk4-fn,
++			 * gpp9-0) has 2 in its tree */
++			unsigned drv = 1;
++
++			PE_parse_boot_argn("camera_mclkdrv", &drv, sizeof(drv));
++			wr(p + 0xc, (rd(p + 0xc) & ~(0xfu << (4 * pin))) | ((drv & 0xf) << (4 * pin)));
++		}
+ 	} else {
+ 		wr(p, rd(p) & ~(0xfu << (4 * pin)));
+ 		wr(cmu_top + CMU_TOP_CIS_GATE(n), 0x200000);
+ 	}
+-	printf("akita camera: CIS_CLK%u %s (mux %#x div %#x gate %#x; gpp%u con %#x)\n", n, on ? "on" : "off",
+-	    rd(cmu_top + CMU_TOP_CIS_MUX(n)), rd(cmu_top + CMU_TOP_CIS_DIV(n)), rd(cmu_top + CMU_TOP_CIS_GATE(n)), bank, rd(p));
++	printf("akita camera: CIS_CLK%u %s (mux %#x div %#x gate %#x; gpp%u con %#x drv %#x)\n", n, on ? "on" : "off",
++	    rd(cmu_top + CMU_TOP_CIS_MUX(n)), rd(cmu_top + CMU_TOP_CIS_DIV(n)), rd(cmu_top + CMU_TOP_CIS_GATE(n)), bank, rd(p),
++	    rd(p + 0xc));
+ }
+ 
+ /* the front camera's EEPROM (0x50 on hsi2c_2): its first 32 bytes */
+@@ -529,10 +560,13 @@
  	unsigned ldo[4], mv[4];                 /* in power-up order; 0 ends */
  	bool enable;                            /* the S2MPG15's GPIO2 */
  	unsigned reset_bank, reset_pin, clk, clk_bank, clk_pin, settle_us;
@@ -58,7 +93,7 @@
  };
  
  /*
-@@ -4099,6 +4116,1465 @@
+@@ -4099,6 +4133,1465 @@
   * every isp-fe write (front end, CSIS/PHY, sysreg, PDMA) and every front-sensor I2C write, in order; kind 0 MMIO (pa),
   * 1 sensor register; delay_us = the gap before it (gaps under 50 us dropped) */
  struct replay_ev { uint8_t kind; uint32_t addr, val, delay_us; };
@@ -1524,7 +1559,7 @@
  static const struct replay_ev front_replay[] = {
  	{ 1, 0x136, 0x18, 0 },
  	{ 1, 0x137, 0x93, 90 },
-@@ -7249,22 +8725,29 @@
+@@ -7249,22 +8742,29 @@
   * they differ (~/akita/ref/camera-android/main-session-spec.md: what Android does for it, from its traces). One camera a
   * boot: a second open of the front end in one boot does not start.
   */
@@ -1561,7 +1596,7 @@
  
  #define FD_FRAME_B_IOVA         0xea000000u     /* the second buffer's address in the lists (17 sections, clear of Android's) */
  #define FD_FRAME_B_OFF          0x2200000u      /* ... in the camera's low memory (camera_lowpa + 34 MiB) */
-@@ -7273,7 +8756,7 @@
+@@ -7273,7 +8773,7 @@
  #define FD_MARK                 0x5a5aa5a5u
  /* (the mark sits in the LAST line: the first is written before a poll sees the frame's start) */
  #define FD_MARK_OFF             ((size_t)FD_STRIDE * (FD_HEIGHT - 1))
@@ -1570,7 +1605,7 @@
  #define FD_GAIN_UNITY           64u
  
  static LCK_GRP_DECLARE(fd_grp, "akita-camera");
-@@ -7324,9 +8807,33 @@
+@@ -7324,9 +8824,33 @@
  	if (fll > FD_FLL_MAX) {
  		fll = FD_FLL_MAX;
  	}
@@ -1605,7 +1640,7 @@
  		b[0] = 1; b[1] = 0;
  		i2c_write16(bus, 0x1a, 0x020e, b, 2);
  	}
-@@ -7336,7 +8843,7 @@
+@@ -7336,7 +8860,7 @@
  	i2c_write16(bus, 0x1a, 0x0202, b, 2);
  	b[0] = (uint8_t)(reg >> 8); b[1] = (uint8_t)reg;
  	i2c_write16(bus, 0x1a, 0x0204, b, 2);
@@ -1614,7 +1649,7 @@
  		i2c_write16(bus, 0x1a, 0x3100, &zero, 1);
  	}
  	i2c_write16(bus, 0x1a, 0x0104, &zero, 1);
-@@ -7454,9 +8961,10 @@
+@@ -7454,9 +8978,10 @@
  	const uint32_t b_off = g ? FD_MAIN_B_OFF : FD_FRAME_B_OFF;
  	/* (the main camera: blocks 0 and 7 and the 0x50148 group beside; the ultra-wide: block 1, PDMA channel 1, the 0x35000
  	 * unit and the 0x500b8 group; the front one: block 0, channel 0, 0x37000, 0x500e8) */
@@ -1626,7 +1661,7 @@
  	vm_offset_t fe = cam_io(ISPFE_FE_PHYS, 0x100000), csis = cam_io(ISPFE_CSIS_PHYS, 0xd0000);
  	vm_offset_t sreg = cam_io(ISPFE_SYSREG_PHYS, 0x1000), pmu = cam_io(0x15462000ULL, 0x2000), side;
  	uint64_t frame_pa[2], side_pa;
-@@ -7513,18 +9021,18 @@
+@@ -7513,18 +9038,18 @@
  				la[k + 1] = PDMA_IOVA + 0x10000 + g->tab[i].off;
  				la[k + 2] = 0;
  			}
@@ -1651,7 +1686,7 @@
  		for (unsigned e = 0; e < 2; e++) {      /* (the first two, where the open's own two pointer writes find them) */
  			q[e * 4] = 0xc003;
  			q[e * 4 + 1] = PDMA_IOVA + ((e & 1) ? 0x4000 : 0x1000);
-@@ -7576,18 +9084,57 @@
+@@ -7576,18 +9101,107 @@
  	if (!i2c_bus_up(c->bus)) {
  		goto mmu_off;
  	}
@@ -1679,25 +1714,75 @@
 +			}
 +			pin_out(15, 0, true);
 +			delay(1000);
++			{
++				/* (the PMIC's 0x1119, 0x04 as found: Android writes it 0 before its rails, as husky_uw_power does -- with
++				 * it at 0x04 the gpio4 write (0x1713) may never reach the pin: images 53-58, the sensor answered and
++				 * took everything, and never streamed) */
++				uint8_t was = 0xee;
++
++				slg_read(0x1119, &was, 1);
++				printf("akita camera: 8 Pro main: SLG51002 0x1119 %#x -> 0: %s\n", was, slg_write(0x1119, 0) ? "ok" : "FAILED");
++			}
 +		}
-+		for (on = 0; on < 4 && c->ldo[on] != 0; on++) {
++		if (g == &cam_husky_main) {
++			/* (image 68: its tree's module_power_seq in its own order and waits -- ldo1 500 us, enable 10 us, ldo8 750 us,
++			 * ldo4 1 ms, mclk_on, ldo5 1 ms, gpio4 6 ms; before, the four rails came first and the rest after: the sensor
++			 * answered and never streamed) */
++			pin_out(c->reset_bank, c->reset_pin, false);
++			on = 0;
++			if (!slg_ldo_on(1, 2250)) {
++				goto down;
++			}
++			on = 1;
++			delay(500);
++			spmic_gpio(2, true);
++			delay(10);
++			if (!slg_ldo_on(8, 970)) {
++				goto down;
++			}
++			on = 2;
++			delay(750);
++			if (!slg_ldo_on(4, 2950)) {
++				goto down;
++			}
++			on = 3;
++			delay(1000);
++			mclk(c->clk, c->clk_bank, c->clk_pin, true);
++			if (!slg_ldo_on(5, 2900)) {
++				goto down;
++			}
++			on = 4;
++			delay(1000);
++		}
++		for (on = g == &cam_husky_main ? 4 : 0; on < 4 && c->ldo[on] != 0; on++) {
 +			if (!slg_ldo_on(c->ldo[on], c->mv[on])) {
 +				goto down;
 +			}
 +		}
 +		if (c->enable) {
-+			spmic_gpio(2, true);
++			bool w2 = spmic_gpio(2, true);
++			uint8_t g2 = 0xee, st1 = 0xee;
++
++			spmic(false, S2MPG15_GPIO, S2MPG15_GPIO0_SET + 2, &g2);
++			spmic(false, S2MPG15_GPIO, S2MPG15_GPIO_STATUS1, &st1);
++			printf("akita camera: %s: enable (S2MPG15 GPIO2) write %s: GPIO2_SET %#x, status %#x\n", c->name, w2 ? "ok" : "FAILED",
++			    g2, st1);
 +		}
 +		if (g == &cam_husky_main) {
-+			slg_write(0x1713, 1);           /* (its gpio4) */
++			uint8_t g4 = 0xee, en = 0xee, st8 = 0xee;
++			bool w = slg_write(0x1713, 1);  /* (its gpio4) */
++
++			slg_read(0x1713, &g4, 1);
++			slg_read(SLG_MATRIX_CONF_A, &en, 1);
++			slg_read(SLG_LDO_STATUS(8), &st8, 1);
++			printf("akita camera: 8 Pro main: gpio4 (0x1713) write %s, reads %#x; enables %#x, ldo8 status %#x\n",
++			    w ? "ok" : "FAILED", g4, en, st8);
 +		}
-+		delay(1000);
++		delay(g == &cam_husky_main ? 6000 : 1000);
 +		if (g == &cam_husky_main) {
 +			/* (a Samsung sensor: its clock running BEFORE its reset goes high, as Android's power-up (mclk_on) and resume
 +			 * (reset) do -- reset first, image 56: registers answered, 0x0100 took 0x0103, but its frame count stayed 0xff
 +			 * and nothing came on the link) */
-+			pin_out(c->reset_bank, c->reset_pin, false);
-+			mclk(c->clk, c->clk_bank, c->clk_pin, true);
 +			delay(2000);
 +		}
 +		pin_out(c->reset_bank, c->reset_pin, true);
@@ -1719,7 +1804,7 @@
  	cam_smc(SMC_PRIV_REG, PMU_CSI_PHY_ISO, PRIV_REG_WRITE, rd(pmu + 0x1ebc) | 1u);
  	wr(sreg + 0x104, 0x3ffffff);
  	for (unsigned i = 0; i < n_events; i++) {
-@@ -7603,6 +9150,21 @@
+@@ -7603,6 +9217,33 @@
  			i2c_write16(c->bus, 0x1a, (uint16_t)e->addr, &v, 1);
  			continue;
  		}
@@ -1732,6 +1817,18 @@
 +				}
 +				static unsigned bad2;
 +
++				/* (0x0a70/0x0a72/0x0a76: the multi-camera frame sync Android set, its tele (0x2d) getting the same --
++				 * alone here, the main waited for a sync that never came: images 53-62, 0x0100 at 1 and its frame count
++				 * at 0xff. Kept out unless camera_mainsync=1) */
++				if (e->val == 4 && m[0] == 0x0a && (m[1] == 0x70 || m[1] == 0x72 || m[1] == 0x76)) {
++					unsigned keep = 0;
++
++					PE_parse_boot_argn("camera_mainsync", &keep, sizeof(keep));
++					if (!keep) {
++						printf("akita camera: %s: frame sync write %02x%02x <- %02x%02x left out\n", FD_NAME, m[0], m[1], m[2], m[3]);
++						continue;
++					}
++				}
 +				if (!i2c_transfer(c->bus, FD_ADDR, false, m, e->val, true) && bad2++ < 4) {
 +					printf("akita camera: device: the %s sensor did not take message %u\n", FD_NAME, i);
 +				}
@@ -1741,7 +1838,7 @@
  		if (pa == 0x1c390004 + pch) {
  			val = PDMA_IOVA + FD_QUEUE_OFF;
  		}
-@@ -7627,9 +9189,9 @@
+@@ -7627,9 +9268,9 @@
  			wr(sreg + (pa - ISPFE_SYSREG_PHYS), val);
  		}
  	}
@@ -1754,7 +1851,7 @@
  	lck_mtx_lock(&fd_lock);
  	fd_streaming = true;
  	fd_wanted = false;
-@@ -7640,6 +9202,26 @@
+@@ -7640,6 +9281,39 @@
  	fd_sessions++;
  	PE_parse_boot_argn("camera_reopen", &fd_reopen, sizeof(fd_reopen));
  	printf("akita camera: device: the %s camera streams for Darwin\n", FD_NAME);
@@ -1768,6 +1865,19 @@
 +			i2c_read16(c->bus, FD_ADDR, 0x0005, &fc2, 1);
 +			i2c_transfer(c->bus, FD_ADDR, false, page, 4, true);       /* (Samsung's page register: the standard page) */
 +			i2c_read16(c->bus, FD_ADDR, 0x0005, &fc, 1);
++			{
++				/* (image 65: did the replay's writes land? Android's values: 0136 1800, 0304 0003, 0306 00f5, 0340 33af,
++				 * 0342 18b0, 034c 0ff0, 034e 0c00, 0112 0a0a, 0114 0301, 0a70 0001) */
++				static const uint16_t regs[] = { 0x0000, 0x0002, 0x0136, 0x0304, 0x0306, 0x0340, 0x0342, 0x034c, 0x034e, 0x0112,
++				    0x0114, 0x0a70, 0x0a72, 0x0a76, 0x0100, 0x0004, 0x0006, 0x0008, 0x000a, 0x0010 };
++
++				for (unsigned r = 0; r < sizeof(regs) / sizeof(regs[0]); r++) {
++					uint8_t v2[2] = { 0xee, 0xee };
++
++					i2c_read16(c->bus, FD_ADDR, regs[r], v2, 2);
++					printf("akita camera: 8 Pro main: reg %04x = %02x%02x\n", regs[r], v2[0], v2[1]);
++				}
++			}
 +			printf("akita camera: 8 Pro main: frame count %u as found, %u in page 0x4000; sysreg +0x500 %#x; PHY1 lanes %#x %#x %#x / %#x %#x %#x\n",
 +			    fc2, fc, rd(sreg + 0x500), rd(csis + 0xc1300), rd(csis + 0xc1400), rd(csis + 0xc1500), rd(csis + 0xc1800),
 +			    rd(csis + 0xc1900), rd(csis + 0xc1a00));
@@ -1781,7 +1891,7 @@
  	for (;;) {
  		uint32_t v424 = rd(fe + 0x20424 + blk), v438 = rd(fe + 0x20438 + blk);
  
-@@ -7669,7 +9251,7 @@
+@@ -7669,7 +9343,7 @@
  				if (stopping && !stop_sent && ends >= stop_after) {     /* (the gap after a frame: the stop) */
  					uint8_t v = 0;
  
@@ -1790,7 +1900,7 @@
  					stop_sent = true;
  					stop_time = mach_absolute_time();
  				}
-@@ -7820,7 +9402,7 @@
+@@ -7820,7 +9494,7 @@
  		if (stopping && !stop_sent && fd_ms_since(stop_time) > 700) {   /* (no frame's end came: told anyway) */
  			uint8_t v = 0;
  
@@ -1799,7 +1909,7 @@
  			stop_sent = true;
  			stop_time = mach_absolute_time();
  			printf("akita camera: device: no frame ended in 700 ms: the sensor to standby where it is\n");
-@@ -7851,7 +9433,7 @@
+@@ -7851,7 +9525,7 @@
  			marked[0] = marked[1] = false;
  			stopping = false;
  			fd_last_read = mach_absolute_time();
@@ -1808,7 +1918,7 @@
  			printf("akita camera: device: the %s camera streams again\n", FD_NAME);
  			continue;
  		}
-@@ -7868,7 +9450,7 @@
+@@ -7868,7 +9542,7 @@
  	{
  		uint8_t zero = 0;
  
@@ -1817,7 +1927,7 @@
  	}
  	delay(50000);
  	printf("akita camera: device: the %s camera stopped (%s): %u frames, %u starts, %u errors\n", FD_NAME,
-@@ -7879,10 +9461,24 @@
+@@ -7879,10 +9553,24 @@
  	wr(fe + 0x90000 + pch, 0);
  	wr(sreg + 0x500, rd(sreg + 0x500) & ~(g ? g->dphy_reset : FRONT_DPHY_RESET_BITS));
  	cam_smc(SMC_PRIV_REG, PMU_CSI_PHY_ISO, PRIV_REG_WRITE, rd(pmu + 0x1ebc) & ~1u);
@@ -1846,7 +1956,7 @@
  	}
  down:
  	while (on-- > 0) {
-@@ -7969,7 +9565,7 @@
+@@ -7969,7 +9657,7 @@
  	f.format = 1;
  	/* front: BGGR (the sensor reads out flipped both ways, 0x0101 = 3); main: RGGB; the ultra-wide: the front one's sensor
  	 * not flipped (0x0101 = 0), so RGGB -- not checked against a picture yet */
@@ -1855,7 +1965,7 @@
  	f.black = 64;
  	f.sequence = fd_buf[b].seq;
  	f.time = fd_buf[b].time;
-@@ -8580,6 +10176,1005 @@
+@@ -8580,6 +10268,1005 @@
  	0x400, 0x1000, 0x500b8, 0x35300,
  };
  
@@ -2861,7 +2971,7 @@
  /*
   * camera=11: which RAM below 4 GB (outside XNU) can be written: from camera_memfrom (default 0x98000000) to camera_memto
   * (0xb6000000) one word per MiB written and read back, each address said first and 30 ms given (an access the secure
-@@ -8741,6 +11336,612 @@
+@@ -8741,6 +11428,612 @@
  	    "GPIO2_SET %#x, status %#x %#x\n", ok ? "answered" : "SOME READS FAILED", l12, l12 >> 6, g[0], g[1], g[2], st1, st2);
  }
  
@@ -3474,7 +3584,7 @@
  static void
  akita_camera_thread(__unused void *arg, __unused wait_result_t w)
  {
-@@ -8756,7 +11957,7 @@
+@@ -8756,7 +12049,7 @@
  	if (camera_mode < 2) {
  		return;
  	}
@@ -3483,7 +3593,7 @@
  		printf("akita camera: device: /dev/hakios-camera was not made\n");
  		return;
  	}
-@@ -8773,6 +11974,19 @@
+@@ -8773,6 +12066,19 @@
  		printf("akita camera: the flashlight's bus (the PMIC's) is not up (torch=0?): nothing more\n");
  		return;
  	}
@@ -3503,7 +3613,7 @@
  	if (!slg_wake()) {
  		return;
  	}
-@@ -8782,6 +11996,16 @@
+@@ -8782,6 +12088,16 @@
  		return;
  	}
  	delay(2000);
@@ -3520,7 +3630,7 @@
  	if (!i2c_bus_up(1)) {
  		printf("akita camera: hsi2c_2 could not be brought up\n");
  		return;
-@@ -8857,7 +12081,7 @@
+@@ -8857,7 +12173,7 @@
  	start = thread_call_allocate(akita_camera_start, NULL);
  	clock_interval_to_deadline(12, NSEC_PER_SEC, &deadline);
  	thread_call_enter_delayed(start, deadline);
@@ -3552,6 +3662,18 @@
  	if (isp_load_tuning(isp, path)) {
  		say("camera %u's colour tuning from %s: %u colour matrices' lights, %u lens shadings'", sensor, path,
  		    isp->tuning->ccm.lights, isp->tuning->lsc.lights);
+--- a/userland/src/init.c
++++ b/userland/src/init.c
+@@ -1152,7 +1152,8 @@
+ 	/* (the cameras too: the loader's /arm-io/isp node comes with cam=5 or, on the Pixel 8a, camera=13 -- a volume first
+ 	 * started without it kept "no camera" for good, and SpringBoard showed no Camera.app; 11-18) */
+ 	int has_torch = torch != NULL && torch[0] >= '1' && torch[0] <= '9';
+-	int has_camera = (cam != NULL && strcmp(cam, "5") == 0) || (camera != NULL && (strcmp(camera, "13") == 0 || strcmp(camera, "14") == 0 || strcmp(camera, "15") == 0 || strcmp(camera, "16") == 0));
++	int has_camera = (cam != NULL && strcmp(cam, "5") == 0) || (camera != NULL && (strcmp(camera, "13") == 0 || strcmp(camera, "14") == 0 || strcmp(camera, "15") == 0 || strcmp(camera, "16") == 0 ||
++	    strcmp(camera, "22") == 0 || strcmp(camera, "23") == 0));      /* (the Pixel 8 Pro's: 12-13, Camera.app hidden without it) */
+ 	const char *now = has_torch ? (has_camera ? "torch camera\n" : "torch\n") : (has_camera ? "- camera\n" : "-\n");
+ 	char was[24] = "";
+ 	int fd = open(note, O_RDONLY, 0);
 --- a/userland/build.sh
 +++ b/userland/build.sh
 @@ -770,7 +770,7 @@
@@ -3691,3 +3813,21 @@
 +/redwood/bin/rwtouch wait 4 notify com.hakios.unlock wait 2 swipe 0.5 0.985 0.5 0.3 200 wait 4
 +/redwood/bin/lsreg -o com.apple.camera
 +/redwood/bin/rwtouch wait 15 tap 0.946 0.022 wait 3 tap 0.5 0.682 wait 8 tap 0.5 0.824 wait 15 tap 0.5 0.824 wait 40
+--- /dev/null
++++ b/userland/rc.jobs.iconpages
+@@ -0,0 +1,15 @@
++# Commands run by the launchd job com.hakios.demo (see com.hakios.demo.plist).
++/redwood/bin/hello_dyn started by launchd
++/redwood/bin/svc_test
++/redwood/bin/surf_test
++/bin/ps -A
++/redwood/bin/mg_test
++# the processors: how many, and -- once the system has settled -- whether they work at the same time
++/redwood/bin/cpu_test
++/redwood/bin/cpu_test 240 &
++/redwood/bin/healthcheck
++# the package manager's prefix (/var/jb, from jb.tar on the data volume: tools/afc-push-jb.py --tar), when there is one: its
++# applications -- Sileo, and what it installed -- registered with LaunchServices, and dpkg's "firmware" set (prep.sh, tools/mk-jb.sh)
++/var/jb/bin/sh /var/jb/prep.sh
++# (12-15) the home screen pages, for a look from the computer: unlocked, one page right, then left to the App Library
++/redwood/bin/rwtouch wait 4 notify com.hakios.unlock wait 2 swipe 0.5 0.985 0.5 0.3 200 wait 25 swipe 0.1 0.45 0.9 0.45 250 wait 25 swipe 0.9 0.45 0.1 0.45 250 wait 25 swipe 0.9 0.45 0.1 0.45 250 wait 25 swipe 0.9 0.45 0.1 0.45 250 wait 25 swipe 0.9 0.45 0.1 0.45 250 wait 25 swipe 0.9 0.45 0.1 0.45 250 wait 25

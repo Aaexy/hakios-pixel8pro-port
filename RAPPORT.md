@@ -509,7 +509,23 @@
 >       - le registre de compteur d'images du GN2, à confirmer.
 >       - Utile : tracer sous Android les lectures I2C (`i2c_read`/`i2c_reply`) de 0x3d pendant l'ouverture, et vérifier les régulateurs avec `regulator_summary` (sans `clk_summary`).
 >   - **Image 59** (laissée sur le téléphone) : l'ultra grand-angle (`camera=22`) avec toutes les corrections (couleurs, BGGR, mise au point), sans tâche caméra automatique au démarrage. Le code de la principale (`camera=23`) est dans le noyau, inactif.
->   - **L'icône de Camera.app n'apparaissait pas** (constaté par l'utilisateur sur l'image 59). `mg_test` répondait `still-camera = false` dès l'image 51, malgré le nœud `/arm-io/isp` du chargeur : MobileGestalt garde ses réponses dans un cache sur /var. `forget_gestalt_if_changed()` (`userland/src/init.c`) le vide quand le mode caméra change, mais ne connaissait que `camera=13` à `16`. Tous les tests passaient par `lsreg -o com.apple.camera`, qui lance l'app par son identifiant même quand l'icône est cachée. **Image 60** (`3015a98e…`, construite, pas encore écrite) : 22 et 23 ajoutés.
+>   - **L'icône de Camera.app n'apparaissait pas** (constaté par l'utilisateur sur l'image 59). `mg_test` répondait `still-camera = false` dès l'image 51, malgré le nœud `/arm-io/isp` du chargeur : MobileGestalt garde ses réponses dans un cache sur /var. `forget_gestalt_if_changed()` (`userland/src/init.c`) le vide quand le mode caméra change, mais ne connaissait que `camera=13` à `16`. Tous les tests passaient par `lsreg -o com.apple.camera`, qui lance l'app par son identifiant même quand l'icône est cachée. **Image 60** : 22 et 23 ajoutés. Après démarrage, `mg_test` répond `still-camera = true` (avec `rear-facing-camera` et `front-facing-camera`).
+>     - **Image 61** (vérification) : une tâche `rwtouch` fait défiler les pages et l'ordinateur prend une capture toutes les 5 s. L'icône Appareil photo est revenue en **page 1**, à droite de Photos. iOS rouvrait sur la page 2, d'où l'impression qu'elle manquait.
+>   - **Caméra principale, 15 décembre** (images 62 à 68, `camera=23`). Le capteur ne produit toujours aucune image : compteur 0x0005 à 0xff, lien CSIS 1 muet. Écarté :
+>     - **SLG51002 0x1119** (déverrouillage des sorties, image 62) : déjà à 0 sous iOS. gpio4 (0x1713) se relit bien à 1.
+>     - **Synchronisation multi-caméras** (image 63) : Android écrit 0x0a70 = 1, 0x0a72 = 0x0100, 0x0a76 = 1 sur la principale, et l'équivalent sur le téléobjectif (0x2d) ouvert en même temps. Les retirer ne change rien. Ils restent retirés par défaut ; `camera_mainsync=1` les remet.
+>     - **Force de sortie de la broche d'horloge** (image 64) : l'arbre met gpp9-0 (`sensor-mclk4-fn`) en drv 2. Nouvel argument `camera_mclkdrv=N`. Aucun effet.
+>     - **Relecture des registres** (image 65) : toutes les écritures du rejeu ont pris (0x0136 = 0x1800, PLL 0x0304/0x0306 = 3/0xf5, 0x0340 = 0x33af, 0x034c/0x034e = 4080 × 3072, 0x0112 = 0x0a0a, 0x0100 = 0x0103). Avec ces réglages, la cadence d'Android (ligne de 3149 ns, 24 i/s) ne tombe juste qu'avec une horloge de **24,576 MHz** (OSCCLK, mux 0), pas 26 MHz, malgré les `clock-rates` de l'arbre.
+>     - **GATE_DFTMUX_CMU_CIS_CLK3** (CMU_TOP + 0x3004 + 4n, image 66) : Android y écrit 2. Il y est déjà sous iOS ; l'écriture est désormais faite dans `mclk()`.
+>     - **enable (GPIO2 du S2MPG15)** (image 67) : se relit à 0x60, donc sortie haute.
+>     - **Ordre d'allumage de l'arbre** (image 68) : ldo1 → enable → ldo8 → ldo4 → horloge → ldo5 → gpio4. Avec cet ordre, ldo8 donne VOUT_OK du premier coup (l'enable alimente son entrée), mais toujours aucune image.
+>     - Android ne lit jamais le capteur pendant l'ouverture, il ne fait qu'écrire. Les autres puces vues sur le bus : l'OIS en 0x24 (interrogé toutes les 5 ms une fois le flux lancé) et le capteur laser en 0x29.
+>     - Pistes restantes :
+>       - relever sous Android l'état réel des broches et des horloges pendant que la principale tourne (debugfs pinctrl `pinconf-pins`, sans `clk_summary`), pour comparer gpp2/gpp9/gpp15 et CMU_TOP ;
+>       - tracer sous Android une ouverture de la principale seule, sans le téléobjectif ;
+>       - un registre de démarrage propre à ce capteur, absent de la plage tracée.
+>   - **Incident** : une fois, le redémarrage iOS → Android demandé par usbmux n'a pas pris (image 66, caméra en veille). Un second essai a marché.
+>   - **Image 69** (laissée sur le téléphone, `0c237610…`) : ultra grand-angle (`camera=22`), icône Appareil photo visible, aucune tâche automatique au démarrage.
 > - **Son** (`aoc`) : il a déjà été entendu le 23 novembre, en démarrage depuis la RAM (`devices/husky/STATUS.md`). Sous iOS installé (image 37), le noyau a cette fois montré :
 >   - les deux amplis CS35L41 répondent et sont configurés ;
 >   - l'AoC ne démarre pas : « no fw/aoc.bin in the image […] no /private/var/hakios/fw/aoc.bin on the disk either ».
