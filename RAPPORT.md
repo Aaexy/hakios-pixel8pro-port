@@ -551,10 +551,28 @@
 >       - **Luminosité.** CoreBrightness reçoit `CBAOTStateUpdate` (`AOTState` 1 au verrouillage, 0 au réveil), mais sa propre baisse (Aurora) n'atteint pas la dalle. La bibliothèque de backboardd (`inject.c`, `cb_aod`) passe donc `AOTState` au rétroéclairage du noyau (`hakios-aod`). `MiniIOMobileFramebuffer` tient alors la dalle à `aod_nits` (8 par défaut) et remet la luminosité demandée au réveil. Vérifié dans le journal du noyau : 8 nits au verrouillage, 172 au déverrouillage, et de nouveau 8 au verrouillage automatique.
 >       - Le rétroéclairage déclare aussi `supports-aurora` quand `aod=1` (image 72). Ce n'était pas suffisant seul.
 >       - **Image 77, d'usage** (`rc.jobs.aodon`, `aod=1`) : les jobs habituels, plus `mg_set` et `prefs_set` à chaque démarrage. Un démarrage sans `aod=1` efface le cache MobileGestalt et le fichier de réglages de BacklightServices (`init.c`), ce qui ramène l'extinction normale.
->     - **Reste à faire** :
->       - La dalle reste à sa fréquence normale (60/120 Hz) pendant le mode toujours allumé. Le mode basse fréquence (1 Hz) de la dalle Samsung demande ses commandes DCS, qu'on n'a pas encore.
->       - Pas de capteur de proximité pour éteindre l'écran en poche.
->       - Consommation de la batterie à mesurer.
+>     - **Images 78 et 79 : la dalle en mode basse consommation, à 1 Hz** (`hakios.akita_display.c`, `panel_lp`) :
+>       - Les commandes viennent de `hk3_set_lp_mode` et `hk3_set_nolp_mode` du pilote GPL de Google (`kernel/devices/google/shusky`, `display/panel-google-hk3.c`, branche `android-gs-shusky-5.15-android14-qpr3`). Seul le protocole est repris, le détail est dans le commentaire du pilote.
+>       - **Entrée** : fonctions de la dalle coupées, display off, niveau AOD, `53 24`, luminosité AOD « low » (10 nits ; `aod_high=1` : 50 nits), TE fixe à 30 Hz, **insertion automatique d'images à 1 Hz**, early exit, display on.
+>       - **Sortie** : la séquence inverse, puis les réglages 120 Hz habituels, le gradué et la luminosité.
+>       - **Déclenchement.** DECON0 envoyait une image à chaque TE, ce qui aurait empêché la dalle de descendre à 1 Hz. Pendant ce mode, le déclenchement est donc masqué (`TRIG_CON` : bit 4 mis, bit 0 enlevé, comme `decon_reg_set_trigger(DECON_TRIG_MASK)` de Google). Il est démasqué pour une seule image après chaque changement d'image d'iOS (`lp_push`).
+>       - **Mesuré (image 78)** :
+>         - au verrouillage, le TE de la dalle passe de 120 à 30 Hz : la dalle a pris son mode AOD ;
+>         - 18 images envoyées en 70 s, dont 12 pour l'animation d'entrée, puis une à chaque minute ;
+>         - au déverrouillage, retour à 120 Hz ;
+>         - aucune erreur du pipeline.
+>       - `MiniIOMobileFramebuffer` appelle ce mode par une nouvelle opération `lp`. Sans elle, il garde la luminosité tenue à `aod_nits`.
+>       - **Pas vu à l'œil** : ni l'aspect réel de l'écran dans ce mode ni sa luminosité ne sont vérifiés, les captures lisent la mémoire et pas la dalle. La sortie prend environ 0,7 s.
+>     - **Proximité (étude)** :
+>       - Le capteur est un ams TMD3719 (« TMD3719 Proximity (wake-up) » dans `dumpsys sensorservice`). Il est alimenté par `S2MPG15_LDO5` (« L5S_PROX »), l'alimentation `sensor_3v3` du nœud `aoc@17000000` (`chre-supported`).
+>       - Il est branché sur le coprocesseur AoC, pas sur le processeur principal. Android le lit par CHRE (`/dev/acd-com.google.chre`, `acd-chre_*`) en parlant à l'application capteurs de Google.
+>       - Pour l'avoir sous iOS, il faudrait :
+>         - que le microprogramme AoC tourne avec CHRE ;
+>         - parler le protocole hôte CHRE (public dans AOSP) ;
+>         - retrouver le format des messages de l'application capteurs de Google, en relevant ce qu'Android envoie ;
+>         - puis éteindre la dalle quand le capteur est couvert pendant le mode toujours allumé (ou publier un service de proximité à iOS).
+>       - **Pas commencé.**
+>     - Reste à mesurer : la consommation de la batterie avec ce mode.
 >   - **Incident à répétition** : le redémarrage iOS → Android lancé par usbmux ne prend parfois pas au premier essai (images 66 et 70). Les scripts de lancement le réessaient maintenant jusqu'à 3 fois.
 >   - **Image 69** (laissée sur le téléphone, `0c237610…`) : ultra grand-angle (`camera=22`), icône Appareil photo visible, aucune tâche automatique au démarrage.
 > - **Son** (`aoc`) : il a déjà été entendu le 23 novembre, en démarrage depuis la RAM (`devices/husky/STATUS.md`). Sous iOS installé (image 37), le noyau a cette fois montré :

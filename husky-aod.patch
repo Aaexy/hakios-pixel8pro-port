@@ -1,6 +1,299 @@
+diff -ruN a/devices/husky/drivers/display/hakios.akita_display.c b/devices/husky/drivers/display/hakios.akita_display.c
+--- a/devices/husky/drivers/display/hakios.akita_display.c	2026-12-15 17:54:51.953235900 -0500
++++ b/devices/husky/drivers/display/hakios.akita_display.c	2026-12-15 17:54:51.963778000 -0500
+@@ -281,6 +281,11 @@
+ static volatile uint32_t vblank_caught_hz;        /* frame dones the vblank thread caught in the last second */
+ static volatile uint64_t vblank_at;
+ static uint32_t dark_ms = 100, dark_beats;     /* (the beat while the panel is dark: see the vblank thread) */
++/* (the always-on display's low-power mode, below panel_commands: aod_lp=, aod_mask=, aod_high=) */
++static uint32_t lp_on = 1, lp_mask = 1, lp_high;
++static volatile bool lp_masked;
++static uint32_t lp_flips;
++static void lp_push(void);
+ static uint32_t sleep_mode;                    /* display_sleep=1: the panel's sleep in while dark (panel_commands) */
+ static bool panel_asleep;
+ static uint32_t sleeps, wakes;
+@@ -409,6 +414,9 @@
+ 	}
+ 	PE_parse_boot_argn("display_dimming", &dimming, sizeof(dimming));
+ 	PE_parse_boot_argn("display_dark_ms", &dark_ms, sizeof(dark_ms));
++	PE_parse_boot_argn("aod_lp", &lp_on, sizeof(lp_on));
++	PE_parse_boot_argn("aod_mask", &lp_mask, sizeof(lp_mask));
++	PE_parse_boot_argn("aod_high", &lp_high, sizeof(lp_high));
+ 	PE_parse_boot_argn("display_sleep", &sleep_mode, sizeof(sleep_mode));
+ 	PE_parse_boot_argn("vsync_clock", &vs_on, sizeof(vs_on));
+ 	PE_parse_boot_argn("flip_one", &one_a_refresh, sizeof(one_a_refresh));
+@@ -891,9 +899,16 @@
+ 		 * second at a time; a queued switch and display_power() wake it, and the beat finds its phase again at the
+ 		 * first refresh after (need_sync). display_dark_ms=0: the beat as when lit.
+ 		 */
+-		if (dark_ms != 0 && panel_dark()) {
++		if (dark_ms != 0 && (panel_dark() || lp_masked)) {
++			/* (and while the panel refreshes itself, low power: a frame sent after each switch -- lp_push) */
++			if (lp_masked && flips != lp_flips) {
++				lp_push();
++			}
+ 			assert_wait_timeout((event_t)&vblank_at, THREAD_UNINT, dark_ms, NSEC_PER_MSEC);
+ 			(void)thread_block(THREAD_CONTINUE_NULL);
++			if (lp_masked && flips != lp_flips) {
++				lp_push();
++			}
+ 			need_sync = true;
+ 			dark_beats++;
+ 			panel_commands();
+@@ -1400,15 +1415,224 @@
+  * runs by the clock anyway (dark_ms).
+  */
+ 
++/*
++ * THE ALWAYS-ON DISPLAY'S LOW-POWER MODE (12-15, the hk3 only): while iOS shows the always-on lock screen
++ * (MiniIOMobileFramebuffer's hakios-aod, from CoreBrightness's AOTState), the panel in its own AOD mode -- Google's
++ * hk3_set_lp_mode and hk3_set_nolp_mode (kernel/devices/google/shusky display/panel-google-hk3.c), the same commands:
++ *   in: the panel's features off (changeable TE, no early exit, manual rate: hk3_disable_panel_feat), a frame, display
++ *   off (28; the test key, sync begin E4 00 2C 2C A2 00 00, the AMP type F4 50 at B0 00 4F F4, Vreg 4.5 V F4 00 x5 at
++ *   B0 00 31 F4, sync end E4 00 2C 2C 82 00 00, key off), the AOD level 51 03 55, a frame, AOD on 53 24, the AOD
++ *   brightness (94 01 07 6A 02 at B0 00 52 94: "low", 10 nits; aod_high=1: 94 00 ..., "high", 50 nits), the fixed TE
++ *   B9 51 and its width (B9 0B E0 00 2F 0B E0 00 2F at B0 00 08 B9: 693 us), the AOD rate B9 00 at B0 00 02 B9 (30 Hz),
++ *   AUTO FRAME INSERTION AT 1 HZ (BD 04 00 74 at B0 00 18 BD, BD 00 08 at B0 00 B8 BD, BD 03 and BD A7 at B0 00 C8 BD),
++ *   early exit (BD 00 at B0 00 E8 BD, BD 22 at B0 00 10 BD, BD 22 22 22 22 at B0 00 82 BD), F7 0F, and display on (the
++ *   AMP type F4 70, Vreg 7.1 V F4 1A x5 -- DVT1 and later --, 29).
++ *   out: manual BD 21, changeable TE B9 04 and its width B9 0B E0 00 2F at B0 00 04 B9, 60 00 at B0 00 01 60, F7 0F;
++ *   two frames, display off, two frames; the TE widths B9 0B BB 00 2F x3 at B0 00 04 B9, the AOD brightness off 94 00
++ *   at B0 00 52 94, AOD off 53 20; the features again (panel_hk3_feat), the smooth dimming 53 28, display on; the level
++ *   sent again by the next panel_commands.
++ * THE PANEL'S 1 HZ: it refreshes itself from its own memory, at 1 Hz, as long as no frame comes (early exit: a new one
++ * brings it back to 30 Hz for it). DECON0 sends one at every TE (the bootloader's hardware trigger), so meanwhile the
++ * trigger is MASKED -- TRIG_CON's HW_TRIG_MASK_DECON (bit 4) set and HW_TRIG_EN (bit 0) cleared, as Google's
++ * decon_reg_set_trigger(DECON_TRIG_MASK) between two commits in command mode -- and unmasked for one frame after each
++ * switch (lp_push: CoreAnimation draws the lock screen once a minute). aod_lp=0: none of it (the panel at 8 nits
++ * by the level, MiniIOMobileFramebuffer's aod_nits); aod_mask=0: the panel's AOD mode, the trigger left as it is.
++ */
++#define HW_TRIG_EN              (1u << 0)
++#define HW_TRIG_MASK_DECON      (1u << 4)
++static volatile uint32_t want_lp, sent_lp;
++static uint32_t lp_pushes, lp_entries, lp_hz;
++
++#define DCS(...) do { static const uint8_t _c[] = { __VA_ARGS__ }; ok = dsim_dcs(_c, sizeof(_c)) && ok; } while (0)
++
++/* the hk3's features as panel_set_hz sends them at 120 or 60 Hz, early exit (and the fixed TE) as asked */
++static bool
++panel_hk3_feat(bool at120, bool ee)
++{
++	bool ok = true;
++
++	DCS(0xf0, 0x5a, 0x5a);
++	if (ee) {
++		DCS(0xb9, 0x51); DCS(0xb0, 0x00, 0x02, 0xb9); DCS(0xb9, 0x00);
++		DCS(0xb0, 0x00, 0x08, 0xb9); DCS(0xb9, 0x0b, 0xbb, 0x00, 0x2f, 0x0b, 0xbb, 0x00, 0x2f);
++	} else {
++		DCS(0xb9, 0x04); DCS(0xb0, 0x00, 0x04, 0xb9); DCS(0xb9, 0x0b, 0xbb, 0x00, 0x2f);
++	}
++	DCS(0xf2, 0x01); DCS(0x60, 0x00);
++	if (ee) {
++		DCS(0xbd, 0x21, 0x01, 0x83, 0x03, 0x03); DCS(0xb0, 0x00, 0x10, 0xbd); DCS(0xbd, 0x22);
++		DCS(0xb0, 0x00, 0x82, 0xbd); DCS(0xbd, 0x22, 0x22, 0x22, 0x22);
++	} else {
++		DCS(0xbd, 0x21, 0x81, 0x83, 0x03, 0x03); DCS(0xb0, 0x00, 0x10, 0xbd); DCS(0xbd, 0x00);
++		DCS(0xb0, 0x00, 0x82, 0xbd); DCS(0xbd, 0x00, 0x00, 0x00, 0x00);
++	}
++	DCS(0xb0, 0x00, 0x1e, 0xbd);
++	DCS(0xbd, 0x00, 0x00, 0x00, 0x02, 0x00, 0x06, 0x00, 0x16, 0x00, 0x2e, 0x00, 0xee);
++	DCS(0xbd, 0x21);
++	if (at120) {
++		DCS(0x60, 0x00);
++	} else {
++		DCS(0x60, 0x01);
++	}
++	DCS(0xf7, 0x0f); DCS(0xf0, 0xa5, 0xa5);
++	return ok;
++}
++
++static bool
++panel_hk3_display_off(void)
++{
++	bool ok = true;
++
++	DCS(0x28); DCS(0xf0, 0x5a, 0x5a); DCS(0xe4, 0x00, 0x2c, 0x2c, 0xa2, 0x00, 0x00);
++	DCS(0xb0, 0x00, 0x4f, 0xf4); DCS(0xf4, 0x50); DCS(0xb0, 0x00, 0x31, 0xf4); DCS(0xf4, 0x00, 0x00, 0x00, 0x00, 0x00);
++	DCS(0xe4, 0x00, 0x2c, 0x2c, 0x82, 0x00, 0x00); DCS(0xf0, 0xa5, 0xa5);
++	return ok;
++}
++
++static bool
++panel_hk3_display_on(void)
++{
++	bool ok = true;
++
++	DCS(0xf0, 0x5a, 0x5a); DCS(0xe4, 0x00, 0x2c, 0x2c, 0xa2, 0x00, 0x00);
++	DCS(0xb0, 0x00, 0x4f, 0xf4); DCS(0xf4, 0x70); DCS(0xb0, 0x00, 0x31, 0xf4); DCS(0xf4, 0x1a, 0x1a, 0x1a, 0x1a, 0x1a);
++	DCS(0xe4, 0x00, 0x2c, 0x2c, 0x82, 0x00, 0x00); DCS(0xf0, 0xa5, 0xa5); DCS(0x29);
++	return ok;
++}
++
++static void
++lp_trigger(bool mask)
++{
++	uint32_t v = decon[TRIG_CON / 4];
++
++	decon[TRIG_CON / 4] = mask ? (v & ~HW_TRIG_EN) | HW_TRIG_MASK_DECON : (v | HW_TRIG_EN) & ~HW_TRIG_MASK_DECON;
++	lp_masked = mask;
++}
++
++/* one frame sent while the trigger is masked: unmasked until DPP0's frame done (at most 100 ms: a TE is 33 ms) */
++static void
++lp_push(void)
++{
++	uint64_t t0 = mach_absolute_time();
++	bool done = false;
++
++	lp_flips = flips;
++	rdma[RDMA_IRQ / 4] = FRAME_DONE;
++	lp_trigger(false);
++	while (micros(t0) < 100000) {
++		if (rdma[RDMA_IRQ / 4] & FRAME_DONE) {
++			done = true;
++			break;
++		}
++		delay(500);
++	}
++	rdma[RDMA_IRQ / 4] = FRAME_DONE;
++	lp_trigger(true);
++	if (lp_pushes++ < 12) {
++		printf("akita_display: low power: a frame sent (%s after %llu us; %u so far)\n", done ? "done" : "NOT done",
++		    micros(t0), lp_pushes);
++	}
++}
++
++static void
++panel_lp(bool on)
++{
++	bool at120 = vblank_hz > 90 || lp_hz > 90, ok = true;
++	uint32_t te_before = vblank_hz;
++
++	if (on) {
++		lp_hz = vblank_hz;
++		ok = panel_hk3_feat(at120, false) && ok;
++		delay(17000);
++		ok = panel_hk3_display_off() && ok;
++		DCS(0x51, 0x03, 0x55);
++		delay(17000);
++		DCS(0x53, 0x24);
++		DCS(0xf0, 0x5a, 0x5a); DCS(0xb0, 0x00, 0x52, 0x94);
++		if (lp_high) {
++			DCS(0x94, 0x00, 0x07, 0x6a, 0x02);
++		} else {
++			DCS(0x94, 0x01, 0x07, 0x6a, 0x02);
++		}
++		DCS(0xf0, 0xa5, 0xa5);
++		DCS(0xf0, 0x5a, 0x5a);
++		DCS(0xb9, 0x51); DCS(0xb0, 0x00, 0x08, 0xb9); DCS(0xb9, 0x0b, 0xe0, 0x00, 0x2f, 0x0b, 0xe0, 0x00, 0x2f);
++		DCS(0xb0, 0x00, 0x02, 0xb9); DCS(0xb9, 0x00);
++		DCS(0xb0, 0x00, 0x18, 0xbd); DCS(0xbd, 0x04, 0x00, 0x74);
++		DCS(0xb0, 0x00, 0xb8, 0xbd); DCS(0xbd, 0x00, 0x08);
++		DCS(0xb0, 0x00, 0xc8, 0xbd); DCS(0xbd, 0x03); DCS(0xbd, 0xa7);
++		DCS(0xb0, 0x00, 0xe8, 0xbd); DCS(0xbd, 0x00);
++		DCS(0xb0, 0x00, 0x10, 0xbd); DCS(0xbd, 0x22);
++		DCS(0xb0, 0x00, 0x82, 0xbd); DCS(0xbd, 0x22, 0x22, 0x22, 0x22);
++		DCS(0xf7, 0x0f); DCS(0xf0, 0xa5, 0xa5);
++		ok = panel_hk3_display_on() && ok;
++		sent_lp = 1;
++		lp_entries++;
++		delay(100000);
++		measure_hz();                   /* (the TE's new rate: 30 if the panel took its AOD mode) */
++		printf("akita_display: low power (always-on display) %s: %s, the TE at %u Hz (%u before)%s\n",
++		    lp_high ? "50 nits" : "10 nits", ok ? "commands sent" : "NOT all sent", vblank_hz, te_before,
++		    lp_mask ? "; the trigger masked: a frame only when one is drawn, the panel at 1 Hz between" : "");
++		if (lp_mask) {
++			lp_flips = flips;
++			lp_trigger(true);
++		}
++	} else {
++		if (lp_masked) {
++			lp_trigger(false);
++		}
++		DCS(0xf0, 0x5a, 0x5a); DCS(0xbd, 0x21); DCS(0xb9, 0x04);
++		DCS(0xb0, 0x00, 0x04, 0xb9); DCS(0xb9, 0x0b, 0xe0, 0x00, 0x2f);
++		DCS(0xb0, 0x00, 0x01, 0x60); DCS(0x60, 0x00);
++		DCS(0xf7, 0x0f); DCS(0xf0, 0xa5, 0xa5);
++		delay(34000);
++		ok = panel_hk3_display_off() && ok;
++		delay(34000);
++		DCS(0xf0, 0x5a, 0x5a); DCS(0xb0, 0x00, 0x04, 0xb9);
++		DCS(0xb9, 0x0b, 0xbb, 0x00, 0x2f, 0x0b, 0xbb, 0x00, 0x2f, 0x0b, 0xbb, 0x00, 0x2f);
++		DCS(0xb0, 0x00, 0x52, 0x94); DCS(0x94, 0x00);
++		DCS(0xf0, 0xa5, 0xa5); DCS(0x53, 0x20);
++		ok = panel_hk3_feat(at120, at120) && ok;
++		if (dimming != 0) {
++			DCS(0x53, 0x28);
++		}
++		ok = panel_hk3_display_on() && ok;
++		sent_lp = 0;
++		sent_level = 0;                 /* (the level sent again, from want_level) */
++		delay(100000);
++		measure_hz();
++		printf("akita_display: low power ended: %s, the TE at %u Hz again; %u frames sent while it lasted\n",
++		    ok ? "commands sent" : "NOT all sent", vblank_hz, lp_pushes);
++	}
++	panel_fails += !ok;
++}
++
++static bool
++display_lp(bool on)
++{
++	if (panel_kind != PANEL_HK3 || !lp_on) {
++		return false;
++	}
++	want_lp = on ? 1 : 0;
++	printf("akita_display: the panel's low-power mode %s\n", on ? "asked" : "to end");
++	thread_wakeup((event_t)&vblank_at);
++	return true;
++}
++
++static uint32_t lp_target(void) { return want_lp && want_on && panel_kind == PANEL_HK3 && lp_on ? 1 : 0; }
++
+ static void
+ panel_commands(void)
+ {
+ 	uint32_t level = want_level, on = want_on;
+ 	bool ok;
+ 
+-	if (!panel_on || dsim == NULL || (level == sent_level && on == sent_on)) {
++	if (!panel_on || dsim == NULL || (level == sent_level && on == sent_on && lp_target() == sent_lp)) {
+ 		return;
+ 	}
++	if (lp_target() != sent_lp) {
++		panel_lp(lp_target() != 0);
++	}
+ 	if (!on && sent_on) {
+ 		const uint8_t off = 0x28;
+ 		ok = dsim_dcs(&off, 1);
+@@ -1451,7 +1675,7 @@
+ 		dimming = 2;
+ 		printf("akita_display: the panel's smooth dimming on (WRCTRLD 0x28 %s)\n", ok ? "sent" : "NOT sent");
+ 	}
+-	if (level != 0 && level != sent_level) {
++	if (level != 0 && level != sent_level && !sent_lp) {
+ 		const uint8_t b[3] = { 0x51, (uint8_t)(level >> 8), (uint8_t)level };
+ 		ok = dsim_dcs(b, sizeof(b));
+ 		sent_level = level;
+@@ -1481,11 +1705,13 @@
+ 	bool (*wait_scanned)(uint64_t base, uint32_t us);
+ 	void (*brightness)(uint32_t nits16);
+ 	void (*power)(bool on);
++	bool (*lp)(bool on);
+ };
+ extern const struct hakios_display_ops *hakios_display_ops;     /* MiniIOMobileFramebuffer's */
+ static const struct hakios_display_ops akita_display_ops = { display_buffers, display_flip, display_shown, display_refresh_hz,
+ 	                                                     display_vblank_time, display_slot, display_scanout, display_scanned,
+-	                                                     display_wait_scanned, display_brightness, display_power };
++	                                                     display_wait_scanned, display_brightness, display_power,
++	                                                     display_lp };
+ 
+ /*
+  * The DPP's scaler, tried on its own (display_scale=1, without display_flip; display_scale_delay= seconds, 60): DPP0 made
 diff -ruN a/userland/build.sh b/userland/build.sh
---- a/userland/build.sh	2026-12-15 17:16:16.339802600 -0500
-+++ b/userland/build.sh	2026-12-15 17:16:16.430477800 -0500
+--- a/userland/build.sh	2026-12-15 17:54:51.926522400 -0500
++++ b/userland/build.sh	2026-12-15 17:54:52.009344600 -0500
 @@ -254,6 +254,9 @@
  		$DYN -o obj/cache_send src/cache_send.c
  		$DYN -framework CoreFoundation -framework AudioToolbox -framework AVFoundation -lobjc -o obj/sound_test src/sound_test.c
@@ -31,7 +324,7 @@ diff -ruN a/userland/build.sh b/userland/build.sh
  	[ -f obj/libhakios.lockdown.dylib ] && cp obj/libhakios.lockdown.dylib root/lib/
 diff -ruN a/userland/rc.jobs.aod3 b/userland/rc.jobs.aod3
 --- a/userland/rc.jobs.aod3	1969-12-31 19:00:00.000000000 -0500
-+++ b/userland/rc.jobs.aod3	2026-12-15 17:16:16.439111000 -0500
++++ b/userland/rc.jobs.aod3	2026-12-15 17:54:52.015361400 -0500
 @@ -0,0 +1,23 @@
 +# Commands run by the launchd job com.hakios.demo (see com.hakios.demo.plist).
 +/redwood/bin/hello_dyn started by launchd
@@ -58,7 +351,7 @@ diff -ruN a/userland/rc.jobs.aod3 b/userland/rc.jobs.aod3
 +/redwood/bin/rwtouch wait 60
 diff -ruN a/userland/rc.jobs.aodon b/userland/rc.jobs.aodon
 --- a/userland/rc.jobs.aodon	1969-12-31 19:00:00.000000000 -0500
-+++ b/userland/rc.jobs.aodon	2026-12-15 17:16:16.434031400 -0500
++++ b/userland/rc.jobs.aodon	2026-12-15 17:54:52.012345900 -0500
 @@ -0,0 +1,19 @@
 +# Commands run by the launchd job com.hakios.demo (see com.hakios.demo.plist).
 +/redwood/bin/hello_dyn started by launchd
@@ -80,8 +373,8 @@ diff -ruN a/userland/rc.jobs.aodon b/userland/rc.jobs.aodon
 +/redwood/bin/mg_set j8/Omm6s1lsmTDFsXjsBfA
 +/redwood/bin/prefs_set com.apple.BacklightServices usePseudoFlipbook=true transparentFlipbook=true
 diff -ruN a/userland/src/init.c b/userland/src/init.c
---- a/userland/src/init.c	2026-12-15 17:16:16.313423600 -0500
-+++ b/userland/src/init.c	2026-12-15 17:16:16.402657500 -0500
+--- a/userland/src/init.c	2026-12-15 17:54:51.917050400 -0500
++++ b/userland/src/init.c	2026-12-15 17:54:51.992306700 -0500
 @@ -1154,7 +1154,15 @@
  	int has_torch = torch != NULL && torch[0] >= '1' && torch[0] <= '9';
  	int has_camera = (cam != NULL && strcmp(cam, "5") == 0) || (camera != NULL && (strcmp(camera, "13") == 0 || strcmp(camera, "14") == 0 || strcmp(camera, "15") == 0 || strcmp(camera, "16") == 0 ||
@@ -111,8 +404,8 @@ diff -ruN a/userland/src/init.c b/userland/src/init.c
  	if (fd >= 0) {
  		(void)write(fd, now, strlen(now));
 diff -ruN a/userland/src/inject.c b/userland/src/inject.c
---- a/userland/src/inject.c	2026-12-15 17:16:16.286257800 -0500
-+++ b/userland/src/inject.c	2026-12-15 17:16:16.391725400 -0500
+--- a/userland/src/inject.c	2026-12-15 17:54:51.898412400 -0500
++++ b/userland/src/inject.c	2026-12-15 17:54:51.984300500 -0500
 @@ -823,6 +823,41 @@
  	}
  }
@@ -172,8 +465,8 @@ diff -ruN a/userland/src/inject.c b/userland/src/inject.c
  	/* backboardd FREEZES the brightness while it starts (FreezeBrightness, BKSystemApplicationBacklightLockReason): a
  	 * value set again then is let pass, and at the thaw CoreBrightness applies what it had frozen -- 0, 1 nit (bright15).
 diff -ruN a/userland/src/inject_log.c b/userland/src/inject_log.c
---- a/userland/src/inject_log.c	2026-12-15 17:16:16.295658900 -0500
-+++ b/userland/src/inject_log.c	2026-12-15 17:16:16.396751000 -0500
+--- a/userland/src/inject_log.c	2026-12-15 17:54:51.907307400 -0500
++++ b/userland/src/inject_log.c	2026-12-15 17:54:51.988309800 -0500
 @@ -25,6 +25,28 @@
  	static const void *yes[24], *no[96];
  	static int n_yes, n_no;
@@ -205,7 +498,7 @@ diff -ruN a/userland/src/inject_log.c b/userland/src/inject_log.c
  
 diff -ruN a/userland/src/mg_set.c b/userland/src/mg_set.c
 --- a/userland/src/mg_set.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/userland/src/mg_set.c	2026-12-15 17:16:16.407435600 -0500
++++ b/userland/src/mg_set.c	2026-12-15 17:54:51.997317200 -0500
 @@ -0,0 +1,106 @@
 +/*
 + * mg_set: an answer put into MobileGestalt's cache (its CacheExtra, the obfuscated key -> value), for a test of what
@@ -315,7 +608,7 @@ diff -ruN a/userland/src/mg_set.c b/userland/src/mg_set.c
 +}
 diff -ruN a/userland/src/prefs_set.c b/userland/src/prefs_set.c
 --- a/userland/src/prefs_set.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/userland/src/prefs_set.c	2026-12-15 17:16:16.418300800 -0500
++++ b/userland/src/prefs_set.c	2026-12-15 17:54:52.000436800 -0500
 @@ -0,0 +1,67 @@
 +/*
 + * prefs_set: a preference of the mobile user set through cfprefsd (CFPreferences), for a test of the always-on display:
@@ -385,9 +678,18 @@ diff -ruN a/userland/src/prefs_set.c b/userland/src/prefs_set.c
 +	return 0;
 +}
 diff -ruN a/xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp b/xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp
---- a/xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp	2026-12-15 17:16:16.275224300 -0500
-+++ b/xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp	2026-12-15 17:16:16.371970700 -0500
-@@ -727,6 +727,12 @@
+--- a/xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp	2026-12-15 17:54:51.889299600 -0500
++++ b/xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp	2026-12-15 17:54:51.973503500 -0500
+@@ -343,6 +343,8 @@
+ 	 * light on or off (backboardd's RequestPowerChange: the screen locked, auto-lock); neither waits */
+ 	void (*brightness)(uint32_t nits16);
+ 	void (*power)(bool on);
++	/* (optional) the panel's own low-power mode for the always-on display, on or off: false if it has none */
++	bool (*lp)(bool on);
+ };
+ const struct hakios_display_ops * hakios_display_ops;
+ /*
+@@ -727,6 +729,12 @@
  /* fb_swapbright=0: the swaps' brightness said but not given to the panel (its unit unproven yet: nits, as the rest) */
  static TUNABLE(uint32_t, gSwapBrightnessUse, "fb_swapbright", 1);
  static TUNABLE(uint32_t, gPhysicalNits, "fb_physnits", 0);
@@ -400,7 +702,7 @@ diff -ruN a/xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp b/xnu/files/iokit
  
  /*
   * What CoreBrightness reads of a backlight (DisplayCreateWithID and the rest: its nits, its curve, the restrictions, AAB
-@@ -850,6 +856,21 @@
+@@ -850,6 +858,24 @@
  		 * the framebuffer it finds besides, which it does not here) */
  		/* hakios-nits: the nits CoreBrightness hands CoreAnimation, from backboardd (userland/src/inject.c, cb_bridge) --
  		 * what the panel's level follows; the physical ones above only with fb_physnits=1 (they stay at a wake's 1 nit) */
@@ -409,10 +711,13 @@ diff -ruN a/xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp b/xnu/files/iokit
 +
 +			IOLog("MiniIOMobileFramebuffer: always-on display %s: the panel at %u nits\n", on ? "on" : "off",
 +			    on ? gAODNits : gNitsWanted >> 16);
++			/* (the panel's own AOD mode where the driver has one -- hk3: 10 nits, 1 Hz --, else the level held low) */
++			bool panel_lp = on != gAOD && hakios_display_ops != NULL && hakios_display_ops->lp != NULL &&
++			    hakios_display_ops->lp(on);
 +			if (on != gAOD && hakios_display_ops != NULL && hakios_display_ops->brightness != NULL) {
-+				if (on) {
++				if (on && !panel_lp) {
 +					hakios_display_ops->brightness(gAODNits << 16);
-+				} else if (gNitsWanted != 0) {
++				} else if (!on && gNitsWanted != 0) {
 +					hakios_display_ops->brightness(gNitsWanted);
 +				}
 +			}
@@ -422,7 +727,7 @@ diff -ruN a/xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp b/xnu/files/iokit
  		bool bridged = key->isEqualTo("hakios-nits");
  		if ((bridged || key->isEqualTo("brightness-nits") || key->isEqualTo("IOMFBBrightnessLevel")) && number != NULL) {
  			if (gBrightnessSaid < 40) {
-@@ -858,7 +879,10 @@
+@@ -858,7 +884,10 @@
  				    number->unsigned32BitValue() >> 16, (number->unsigned32BitValue() & 0xffff) * 100 >> 16,
  				    bridged || gPhysicalNits ? "" : " (not used)");
  			}
@@ -434,7 +739,7 @@ diff -ruN a/xnu/files/iokit/Kernel/MiniIOMobileFramebuffer.cpp b/xnu/files/iokit
  				hakios_display_ops->brightness(number->unsigned32BitValue());
  			}
  			continue;
-@@ -1200,6 +1224,14 @@
+@@ -1200,6 +1229,14 @@
  		OSSafeReleaseNULL(max);
  		OSSafeReleaseNULL(value);
  		backlight->setProperty("new-backlight-architecture", kOSBooleanTrue);
