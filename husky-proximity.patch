@@ -1,0 +1,342 @@
+diff -ruN a/devices/husky/drivers/aoc/hakios.akita_aoc.c b/devices/husky/drivers/aoc/hakios.akita_aoc.c
+--- a/devices/husky/drivers/aoc/hakios.akita_aoc.c	2026-12-15 20:00:14.073072000 -0500
++++ b/devices/husky/drivers/aoc/hakios.akita_aoc.c	2026-12-15 20:00:14.096636800 -0500
+@@ -297,6 +297,83 @@
+ }
+ 
+ /*
++ * usf_dump=1 (12-15, the proximity sensor): before the image is loaded again, what Android's session left in the AoC's
++ * IPC block -- the carveout keeps it across the restart --: the com.google.usf services' queues (Android's sensor HAL,
++ * sensors.usf.so, talks to the AoC's sensor framework there: /dev/acd-com.google.usf), every slot both ways, in the log.
++ * How Android asks for the TMD3719's proximity, to be asked the same way from here. Read only.
++ */
++static void usf_dump(vm_offset_t dram, uint32_t image_size);
++static vm_offset_t usf_dram;
++static uint32_t usf_isize;
++
++/* (and the live block's, 30 s after the AoC is up: what its sensor framework says unasked) */
++static void
++usf_live(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
++{
++	usf_dump(usf_dram, usf_isize);
++}
++
++static void
++usf_dump(vm_offset_t dram, uint32_t image_size)
++{
++	/* (not usf_sh_mem_doorbell: reading its region with the AoC running restarted the phone, image 82) */
++	static const char *const names[] = { "com.google.usf", "com.google.usf.non_wake_up" };
++	vm_offset_t saved = ipc_base;
++	uint32_t room = AOC_DRAM_SIZE - image_size;
++
++	printf("akita aoc: usf_dump: the IPC block left by Android: %08x %08x %08x %08x %08x %08x %08x %08x %08x%s\n",
++	    rd(dram, image_size), rd(dram, image_size + 4), rd(dram, image_size + 8), rd(dram, image_size + 12),
++	    rd(dram, image_size + 16), rd(dram, image_size + 20), rd(dram, image_size + 24), rd(dram, image_size + 28),
++	    rd(dram, image_size + 32), rd(dram, image_size) == AOC_MAGIC ? "" : " (its magic gone)");
++	if (rd(dram, image_size + 24) == 0 || rd(dram, image_size + 24) > 1024 || rd(dram, image_size + 28) < 92 ||
++	    rd(dram, image_size + 28) > 512 || rd(dram, image_size + 32) > 0x100000) {
++		printf("akita aoc: usf_dump: no service table there\n");
++		return;
++	}
++	ipc_base = dram + image_size;
++	for (int n = 0; n < 2; n++) {
++		vm_offset_t svc = aoc_service(names[n]);
++
++		if (!svc) {
++			printf("akita aoc: usf_dump: no %s\n", names[n]);
++			continue;
++		}
++		printf("akita aoc: usf_dump: %s flags 0x%x\n", names[n], rd(svc, 32));
++		for (int dir = 0; dir < 2; dir++) {
++			vm_offset_t r = region(svc, dir);
++			uint32_t off = rd(r, 0), size = rd(r, 4), slots = rd(r, 8);
++
++			printf("akita aoc: usf_dump: %s %s: %u slots of %u at +0x%x, tx %u rx %u wp %u rp %u\n", names[n],
++			    dir == AOC_DOWN ? "to the AoC" : "from the AoC", slots, size, off, rd(r, 12), rd(r, 16), rd(r, 20), rd(r, 24));
++			if (slots == 0 || size < 8 || (uint64_t)off + (uint64_t)size * slots > (room < (4u << 20) ? room : (4u << 20))) {
++				continue;
++			}
++			for (uint32_t k = 0; k < slots && k < 128; k++) {
++				vm_offset_t slot = ipc_base + off + size * k;
++				uint32_t len = slots == 1 ? (size < 512 ? size : 512) : rd(slot, 0) & 0xffff;
++				uint32_t from = slots == 1 ? 0 : 8;
++
++				if (len == 0 || len + from > size) {
++					continue;
++				}
++				for (uint32_t at = 0; at < len && at < 512; at += 48) {
++					char line[3 * 48 + 1];
++					unsigned w = 0;
++
++					line[0] = 0;
++					for (uint32_t i = at; i < len && i < at + 48; i++) {
++						w += (unsigned)snprintf(line + w, sizeof(line) - w, "%02x ", *(volatile uint8_t *)(slot + from + i));
++					}
++					printf("akita aoc: usf_dump: %s %c slot %u len %u +%u: %s\n", names[n], dir == AOC_DOWN ? '>' : '<', k,
++					    len, at, line);
++				}
++			}
++		}
++	}
++	ipc_base = saved;
++}
++
++/*
+  * What Android's Bluetooth HAL says to the AoC before it switches the chip's power on (its file I/O traced on this
+  * phone, 11-15: /dev/acd-chre_bt_offload_ctl and _data_tx/_data_rx, in this order, then rfkill on, then the UART) --
+  * without it the chip stays silent under BT_REG_ON. Replayed as it was, the answers said. True when all three were
+@@ -1654,6 +1731,8 @@
+ SYSCTL_OPAQUE(_kern_hakios, OID_AUTO, motion, CTLFLAG_RD | CTLFLAG_LOCKED, &usf_motion, sizeof(usf_motion), "S",
+     "the AoC's sensors, the latest: accelerometer (m/s2), light (lux), proximity");
+ 
++extern void hakios_display_proximity(bool near);
++
+ static void
+ usf_event(const uint8_t *e, uint32_t n)
+ {
+@@ -1672,8 +1751,13 @@
+ 			memcpy(&usf_motion.lux, e + 24, 4);
+ 			usf_motion.light_seq++;
+ 		} else if (type == 3 && dlen >= 4) {
++			float was = usf_motion.proximity;
+ 			memcpy(&usf_motion.proximity, e + 24, 4);
+-			usf_motion.proximity_seq++;
++			if (usf_motion.proximity_seq++ == 0 || was != usf_motion.proximity) {
++				int cm10 = (int)(usf_motion.proximity * 10.0f);
++				printf("akita aoc: usf: proximity %d.%d (%s)\n", cm10 / 10, cm10 % 10, usf_motion.proximity < 1.0f ? "near" : "far");
++				hakios_display_proximity(usf_motion.proximity < 1.0f);
++			}
+ 		}
+ 	}
+ 	if (n < 24 || usf_said >= 12) {
+@@ -2302,6 +2386,12 @@
+ 		printf("akita aoc: the carveout could not be mapped\n");
+ 		return;
+ 	}
++	{
++		uint32_t ud = 0;
++		if (PE_parse_boot_argn("usf_dump", &ud, sizeof(ud)) && ud != 0) {
++			usf_dump(dram, image_size);
++		}
++	}
+ 	uint64_t body = size - AOC_AUTH_HEADER_SIZE;
+ 	const uint8_t *src = f + AOC_AUTH_HEADER_SIZE;
+ 	uint64_t i = 0;
+@@ -2437,6 +2527,17 @@
+ 			}
+ 			ipc_base = dram + image_size;
+ 			ipc_room = AOC_DRAM_SIZE - image_size;
++			{
++				uint32_t ud = 0;
++				if (PE_parse_boot_argn("usf_dump", &ud, sizeof(ud)) && ud != 0) {
++					usf_dram = dram;
++					usf_isize = image_size;
++					usf_live(NULL, NULL);
++					uint64_t when;
++					clock_interval_to_deadline(30, NSEC_PER_SEC, &when);
++					thread_call_enter_delayed(thread_call_allocate(usf_live, NULL), when);
++				}
++			}
+ 			aoc_talk();
+ 			{
+ 				/* (aocvol_probe=1: the volume command once, no stream -- does the AoC take it? silent) */
+diff -ruN a/devices/husky/drivers/display/hakios.akita_display.c b/devices/husky/drivers/display/hakios.akita_display.c
+--- a/devices/husky/drivers/display/hakios.akita_display.c	2026-12-15 20:00:14.056518400 -0500
++++ b/devices/husky/drivers/display/hakios.akita_display.c	2026-12-15 20:00:14.089613700 -0500
+@@ -282,7 +282,7 @@
+ static volatile uint64_t vblank_at;
+ static uint32_t dark_ms = 100, dark_beats;     /* (the beat while the panel is dark: see the vblank thread) */
+ /* (the always-on display's low-power mode, below panel_commands: aod_lp=, aod_mask=, aod_high=) */
+-static uint32_t lp_on = 1, lp_mask = 1, lp_high;
++static uint32_t lp_on = 1, lp_mask = 1, lp_high; static uint32_t aod_prox; static uint32_t aod_prox_fake; static void prox_fake(thread_call_param_t p0, thread_call_param_t p1);
+ static volatile bool lp_masked;
+ static uint32_t lp_flips;
+ static void lp_push(void);
+@@ -415,6 +415,8 @@
+ 	PE_parse_boot_argn("display_dimming", &dimming, sizeof(dimming));
+ 	PE_parse_boot_argn("display_dark_ms", &dark_ms, sizeof(dark_ms));
+ 	PE_parse_boot_argn("aod_lp", &lp_on, sizeof(lp_on));
++	PE_parse_boot_argn("aod_prox", &aod_prox, sizeof(aod_prox));
++	PE_parse_boot_argn("aod_prox_fake", &aod_prox_fake, sizeof(aod_prox_fake));
+ 	PE_parse_boot_argn("aod_mask", &lp_mask, sizeof(lp_mask));
+ 	PE_parse_boot_argn("aod_high", &lp_high, sizeof(lp_high));
+ 	PE_parse_boot_argn("display_sleep", &sleep_mode, sizeof(sleep_mode));
+@@ -1615,23 +1617,91 @@
+ 	}
+ 	want_lp = on ? 1 : 0;
+ 	printf("akita_display: the panel's low-power mode %s\n", on ? "asked" : "to end");
++	if (on && aod_prox_fake != 0) {
++		static thread_call_t near;
++		uint64_t when;
++
++		if (near == NULL) {
++			near = thread_call_allocate(prox_fake, (thread_call_param_t)1);
++		}
++		clock_interval_to_deadline(aod_prox_fake, NSEC_PER_SEC, &when);
++		thread_call_enter_delayed(near, when);
++	}
+ 	thread_wakeup((event_t)&vblank_at);
+ 	return true;
+ }
+ 
+ static uint32_t lp_target(void) { return want_lp && want_on && panel_kind == PANEL_HK3 && lp_on ? 1 : 0; }
+ 
++/*
++ * THE POCKET (12-15): the AoC's TMD3719 proximity sensor (akita_aoc.c's USF client, usf=2) says near or far on each
++ * change; while the always-on display shows (low power), near turns the panel's display off (DCS 0x28) and far back on
++ * (0x29) -- the clock not lit in a pocket or face down on the table. aod_prox=0: not.
++ */
++static volatile uint32_t want_covered, sent_covered;
++static uint32_t aod_prox = 1, covered_times;
++
++void hakios_display_proximity(bool near);
++void
++hakios_display_proximity(bool near)
++{
++	if (!aod_prox || want_covered == (near ? 1u : 0u)) {
++		return;
++	}
++	want_covered = near ? 1 : 0;
++	thread_wakeup((event_t)&vblank_at);
++}
++
++static uint32_t covered_target(void) { return want_covered && sent_lp ? 1 : 0; }
++
++/* (aod_prox_fake=N, a test: N s into the low-power mode near for 10 s, then far -- the panel's path without a hand) */
++static uint32_t aod_prox_fake;
++
++static void
++prox_fake(thread_call_param_t p0, __unused thread_call_param_t p1)
++{
++	bool near = p0 != NULL;
++
++	printf("akita_display: aod_prox_fake: proximity %s (a test)\n", near ? "near" : "far");
++	hakios_display_proximity(near);
++	if (near) {
++		static thread_call_t far;
++		uint64_t when;
++
++		if (far == NULL) {
++			far = thread_call_allocate(prox_fake, NULL);
++		}
++		clock_interval_to_deadline(10, NSEC_PER_SEC, &when);
++		thread_call_enter_delayed(far, when);
++	}
++}
++
+ static void
+ panel_commands(void)
+ {
+ 	uint32_t level = want_level, on = want_on;
+ 	bool ok;
+ 
+-	if (!panel_on || dsim == NULL || (level == sent_level && on == sent_on && lp_target() == sent_lp)) {
++	if (!panel_on || dsim == NULL || (level == sent_level && on == sent_on && lp_target() == sent_lp &&
++	    covered_target() == sent_covered)) {
+ 		return;
+ 	}
+ 	if (lp_target() != sent_lp) {
+ 		panel_lp(lp_target() != 0);
++		sent_covered = 0;               /* (its entry and its end both light the panel) */
++	}
++	if (covered_target() != sent_covered) {
++		const uint8_t c = covered_target() ? 0x28 : 0x29;
++
++		ok = dsim_dcs(&c, 1);
++		panel_fails += !ok;
++		sent_covered = covered_target();
++		if (sent_covered) {
++			covered_times++;
++		}
++		printf("akita_display: always-on display %s (proximity: %s; display %s %s, %u times covered)\n",
++		    sent_covered ? "hidden" : "shown again", sent_covered ? "near" : "far", sent_covered ? "off" : "on",
++		    ok ? "sent" : "NOT sent", covered_times);
+ 	}
+ 	if (!on && sent_on) {
+ 		const uint8_t off = 0x28;
+diff -ruN a/userland/build.sh b/userland/build.sh
+--- a/userland/build.sh	2026-12-15 20:00:14.082609600 -0500
++++ b/userland/build.sh	2026-12-15 20:00:14.103143600 -0500
+@@ -169,6 +169,7 @@
+ /redwood/lib/libhakios.akd.dylib akd
+ /redwood/lib/libhakios.installd.dylib installd
+ /redwood/lib/libhakios.bt.dylib BlueTool bluetoothd
++/redwood/lib/libhakios.powerd.dylib powerd
+ /redwood/lib/libhakios.prefs.dylib Preferences
+ /redwood/lib/libhakios.kb.dylib *.app"}
+ # INJECT_LOG="wifid ...": those jobs are started with libhakios.log.dylib as well (their os_log lines on the console)
+@@ -359,6 +360,10 @@
+ 			-lmis -o obj/libhakios.installd.dylib src/inject_installd.c
+ 		# a diagnostic: a stock daemon's os_log lines on the console (src/inject_log.c; INJECT_LOG="wifid ..." names the jobs)
+ 		$DYN -dynamiclib -install_name /redwood/lib/libhakios.log.dylib -framework CoreFoundation -o obj/libhakios.log.dylib src/inject_log.c
++		# ... and inside powerd: Smart Power Nap's feature flags answered as off, so that the always-on display is
++		# not suppressed while the phone lies still (src/inject_powerd.c)
++		$DYN -dynamiclib -install_name /redwood/lib/libhakios.powerd.dylib -Wl,-U,__os_feature_enabled_impl \
++			-o obj/libhakios.powerd.dylib src/inject_powerd.c
+ 		# ... and inside BlueTool: bluetoothd's "boot" and "init" answered as done (src/inject_bt.c)
+ 		$DYN -dynamiclib -install_name /redwood/lib/libhakios.bt.dylib -o obj/libhakios.bt.dylib src/inject_bt.c
+ 		# (CAMERA_DEBUG=1: the capture session's diagnostics in src/inject_media.c, HAKIOS_CAMERA_DEBUG)
+@@ -522,6 +527,7 @@
+ 	cp obj/libhakios.dylib obj/libhakios.sb.dylib root/lib/
+ 	[ -f obj/libhakios.media.dylib ] && cp obj/libhakios.media.dylib root/lib/     # (as with cpu_test)
+ 	[ -f obj/libhakios.bt.dylib ] && cp obj/libhakios.bt.dylib root/lib/
++	[ -f obj/libhakios.powerd.dylib ] && cp obj/libhakios.powerd.dylib root/lib/
+ 	rm -f root/lib/libhakios.log.dylib
+ 	[ -n "$INJECT_LOG" ] && [ -f obj/libhakios.log.dylib ] && cp obj/libhakios.log.dylib root/lib/
+ 	# (LOG_FROM="CoreBrightness ...": only those libraries' lines, and the program's own)
+diff -ruN a/userland/src/inject_powerd.c b/userland/src/inject_powerd.c
+--- a/userland/src/inject_powerd.c	1969-12-31 19:00:00.000000000 -0500
++++ b/userland/src/inject_powerd.c	2026-12-15 20:00:14.108143700 -0500
+@@ -0,0 +1,52 @@
++/*
++ * libhakios.powerd.dylib: code of ours inside powerd (build.sh's INJECT), for the always-on display (12-15).
++ *
++ * Once the kernel had the AoC's sensors (usf=2) iOS's powerd had a real accelerometer too, and its Smart Power Nap --
++ * a model of the owner's habits that, once the phone is locked and lies still, predicts a long idle time -- engaged
++ * about ten seconds into every always-on display and suppressed it (SpringBoard's BacklightServices: "alwaysOn
++ * suppressed by SmartPowerNap"); without the sensor it never engaged. On an iPhone that model has the owner's
++ * history; here it has none. Its two feature flags (System/Library/FeatureFlags/Domain/powerd.plist: SmartPowerNap,
++ * CoreSmartPowerNap) are answered as off inside powerd -- every other flag as iOS has it.
++ */
++#include <fcntl.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++extern bool _os_feature_enabled_impl(const char *domain, const char *feature);
++
++static void
++say(const char *line)
++{
++	int fd = open("/dev/console", O_WRONLY);
++
++	if (fd >= 0) {
++		(void)write(fd, line, strlen(line));
++		close(fd);
++	}
++}
++
++static bool
++hakios_feature_enabled(const char *domain, const char *feature)
++{
++	if (domain != NULL && feature != NULL && strcmp(domain, "powerd") == 0 &&
++	    (strcmp(feature, "SmartPowerNap") == 0 || strcmp(feature, "CoreSmartPowerNap") == 0)) {
++		static unsigned said;
++
++		if (said++ < 4) {
++			char line[128];
++
++			snprintf(line, sizeof(line), "hakios: powerd: the feature %s answered as off (the always-on display)\n", feature);
++			say(line);
++		}
++		return false;
++	}
++	return _os_feature_enabled_impl(domain, feature);
++}
++
++__attribute__((used, section("__DATA,__interpose"))) static const struct {
++	const void *replacement, *replacee;
++} interposers[] = {
++	{ (const void *)hakios_feature_enabled, (const void *)_os_feature_enabled_impl },
++};

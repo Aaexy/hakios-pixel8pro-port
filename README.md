@@ -19,6 +19,7 @@ Ce dépôt part du projet [HakiOS](https://github.com/Martinvlba/hakios-xnu-kern
 | Lampe torche | ✅ |
 | App Appareil photo (icône, aperçu, déclencheur à 1×) | ✅ |
 | Écran toujours allumé (horloge à chaque minute, dalle en mode basse consommation à 1 Hz, 10 nits) | ✅ |
+| Capteurs de l'AoC (proximité, lumière, accéléromètre) ; dalle éteinte quand le capteur de proximité est couvert pendant l'écran toujours allumé | ✅ testé avec un signal simulé, pas encore à la main |
 | Caméra ultra grand-angle : aperçu, mise au point, couleurs, photos à 1× | ✅ |
 | Caméra principale | 🚧 le capteur répond et prend toute sa configuration, mais ne démarre pas son flux (images 53 à 68) |
 | Selfie, téléobjectif | ⏳ traces Android relevées, pas commencés |
